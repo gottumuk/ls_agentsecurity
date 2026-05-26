@@ -1,0 +1,447 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Standalone Bastion Host for Database Setup - Temporary'
+
+Parameters:
+  StackName:
+    Type: String
+    Default: 'ai-agent-security-demo-dev'
+    Description: 'Name of the main stack to get VPC and subnet information'
+  
+  KeyPairName:
+    Type: String
+    Description: 'EC2 Key Pair name for SSH access (leave empty to create a new one)'
+    Default: ''
+  
+  MyIPAddress:
+    Type: String
+    Description: 'Your IP address for SSH access (CIDR format, e.g., 1.2.3.4/32)'
+    AllowedPattern: '^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$'
+    ConstraintDescription: 'Must be a valid IP CIDR (e.g., 1.2.3.4/32)'
+
+Conditions:
+  CreateKeyPair: !Equals [!Ref KeyPairName, '']
+
+Resources:
+  # Create a new key pair if not provided
+  BastionKeyPair:
+    Type: AWS::EC2::KeyPair
+    Condition: CreateKeyPair
+    Properties:
+      KeyName: !Sub '${StackName}-bastion-key'
+      KeyType: rsa
+      Tags:
+        - Key: Name
+          Value: !Sub '${StackName}-bastion-key'
+
+  # Security Group for Bastion Host
+  BastionSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub '${StackName}-bastion-sg'
+      GroupDescription: 'Security group for bastion host - SSH access only'
+      VpcId:
+        Fn::ImportValue: !Sub '${StackName}-VPCId'
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref MyIPAddress
+          Description: 'SSH access from your IP'
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+          Description: 'Allow all outbound traffic'
+      Tags:
+        - Key: Name
+          Value: !Sub '${StackName}-bastion-sg'
+        - Key: Purpose
+          Value: 'Temporary database setup'
+
+  # Get Public Subnet ID from stack resources
+  PublicSubnetLookup:
+    Type: Custom::PublicSubnetLookup
+    Properties:
+      ServiceToken: !GetAtt ResourceLookupFunction.Arn
+      StackName: !Ref StackName
+      ResourceType: PublicSubnet
+
+  # Get Aurora Security Group ID from stack resources
+  AuroraSecurityGroupLookup:
+    Type: Custom::AuroraSecurityGroupLookup
+    Properties:
+      ServiceToken: !GetAtt ResourceLookupFunction.Arn
+      StackName: !Ref StackName
+      ResourceType: AuroraSecurityGroup
+
+  ResourceLookupFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${StackName}-resource-lookup'
+      Runtime: python3.12
+      Handler: index.handler
+      Role: !GetAtt ResourceLookupRole.Arn
+      Timeout: 30
+      Code:
+        ZipFile: |
+          import boto3
+          import cfnresponse
+          
+          def handler(event, context):
+              try:
+                  if event['RequestType'] == 'Delete':
+                      cfnresponse.send(event, context, cfnresponse.SUCCESS, {})
+                      return
+                  
+                  stack_name = event['ResourceProperties']['StackName']
+                  resource_type = event['ResourceProperties']['ResourceType']
+                  cf = boto3.client('cloudformation')
+                  
+                  # Get the NetworkStack physical resource ID
+                  response = cf.describe_stack_resources(
+                      StackName=stack_name,
+                      LogicalResourceId='NetworkStack'
+                  )
+                  network_stack_id = response['StackResources'][0]['PhysicalResourceId']
+                  
+                  # Get the requested resource from NetworkStack
+                  if resource_type == 'PublicSubnet':
+                      logical_id = 'PublicSubnet1'
+                  elif resource_type == 'AuroraSecurityGroup':
+                      logical_id = 'AuroraSecurityGroup'
+                  else:
+                      raise Exception(f'Unknown resource type: {resource_type}')
+                  
+                  response = cf.describe_stack_resources(
+                      StackName=network_stack_id,
+                      LogicalResourceId=logical_id
+                  )
+                  resource_id = response['StackResources'][0]['PhysicalResourceId']
+                  
+                  cfnresponse.send(event, context, cfnresponse.SUCCESS, {
+                      'ResourceId': resource_id
+                  })
+              except Exception as e:
+                  print(f'Error: {str(e)}')
+                  cfnresponse.send(event, context, cfnresponse.FAILED, {})
+
+  ResourceLookupRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: CloudFormationRead
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - cloudformation:DescribeStackResources
+                  - cloudformation:DescribeStacks
+                Resource: '*'
+
+  # Allow bastion to connect to Aurora
+  AuroraIngressFromBastion:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt AuroraSecurityGroupLookup.ResourceId
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      SourceSecurityGroupId: !Ref BastionSecurityGroup
+      Description: 'PostgreSQL access from bastion host'
+
+  # IAM Role for Bastion Host
+  BastionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${StackName}-bastion-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: SecretsManagerAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:*-aurora-master-secret-*'
+        - PolicyName: CloudFormationReadAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackResources
+                Resource: '*'
+        - PolicyName: S3SeedDataAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                Resource: 'arn:aws:s3:::aurora-seed-temp-*/*'
+      Tags:
+        - Key: Name
+          Value: !Sub '${StackName}-bastion-role'
+
+  BastionInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub '${StackName}-bastion-profile'
+      Roles:
+        - !Ref BastionRole
+
+  # Bastion Host EC2 Instance
+  BastionHost:
+    Type: AWS::EC2::Instance
+    DependsOn: AuroraIngressFromBastion
+    Properties:
+      InstanceType: t3.micro
+      ImageId: !Sub '{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}'
+      KeyName: !If [CreateKeyPair, !Ref BastionKeyPair, !Ref KeyPairName]
+      IamInstanceProfile: !Ref BastionInstanceProfile
+      NetworkInterfaces:
+        - AssociatePublicIpAddress: true
+          DeviceIndex: 0
+          GroupSet:
+            - !Ref BastionSecurityGroup
+          SubnetId: !GetAtt PublicSubnetLookup.ResourceId
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -e
+          
+          # Update system
+          dnf update -y
+          
+          # Install PostgreSQL 16 client
+          dnf install -y postgresql16
+          
+          # Install jq for JSON parsing
+          dnf install -y jq
+          
+          # Install git to clone the repository (optional)
+          dnf install -y git
+          
+          # Create setup directory
+          mkdir -p /home/ec2-user/database-setup
+          cd /home/ec2-user/database-setup
+          
+          # Get Aurora connection details from CloudFormation
+          REGION=${AWS::Region}
+          STACK_NAME=${StackName}
+          
+          AURORA_ENDPOINT=$(aws cloudformation describe-stacks \
+              --stack-name $STACK_NAME \
+              --region $REGION \
+              --query 'Stacks[0].Outputs[?OutputKey==`AuroraClusterEndpoint`].OutputValue' \
+              --output text)
+          
+          SECRET_ARN=$(aws cloudformation describe-stacks \
+              --stack-name $STACK_NAME \
+              --region $REGION \
+              --query 'Stacks[0].Outputs[?OutputKey==`AuroraSecretArn`].OutputValue' \
+              --output text)
+          
+          # Get credentials from Secrets Manager
+          SECRET_JSON=$(aws secretsmanager get-secret-value \
+              --secret-id $SECRET_ARN \
+              --region $REGION \
+              --query 'SecretString' \
+              --output text)
+          
+          DB_USERNAME=$(echo $SECRET_JSON | jq -r '.username')
+          DB_PASSWORD=$(echo $SECRET_JSON | jq -r '.password')
+          DB_NAME="demo_db"
+          
+          # Create connection info file
+          cat > /home/ec2-user/database-setup/connection-info.txt <<EOF
+          Aurora Endpoint: $AURORA_ENDPOINT
+          Database Name: $DB_NAME
+          Username: $DB_USERNAME
+          Secret ARN: $SECRET_ARN
+          
+          To connect to the database:
+          PGPASSWORD='$DB_PASSWORD' psql -h $AURORA_ENDPOINT -U $DB_USERNAME -d $DB_NAME
+          EOF
+          
+          # Create .pgpass file for passwordless access
+          cat > /home/ec2-user/.pgpass <<EOF
+          $AURORA_ENDPOINT:5432:$DB_NAME:$DB_USERNAME:$DB_PASSWORD
+          EOF
+          chmod 600 /home/ec2-user/.pgpass
+          chown ec2-user:ec2-user /home/ec2-user/.pgpass
+          
+          # Create SQL files
+          cat > /home/ec2-user/database-setup/aurora_schema.sql <<'EOSQL'
+          -- Aurora PostgreSQL Schema for AI Agent Database Security Demo
+          -- Requirements: 6.1, 6.2
+          
+          -- Create user_records table
+          CREATE TABLE IF NOT EXISTS user_records (
+              record_id SERIAL PRIMARY KEY,
+              user_id VARCHAR(255) NOT NULL,
+              email VARCHAR(255),
+              data JSONB NOT NULL,
+              pii_fields JSONB,
+              created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+              updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+              record_type VARCHAR(50) NOT NULL DEFAULT 'general'
+          );
+          
+          -- Create indexes
+          CREATE INDEX IF NOT EXISTS idx_user_id ON user_records(user_id);
+          CREATE INDEX IF NOT EXISTS idx_email ON user_records(email);
+          CREATE INDEX IF NOT EXISTS idx_created_at ON user_records(created_at);
+          
+          -- Add comments
+          COMMENT ON TABLE user_records IS 'User records table with row-level security support';
+          COMMENT ON COLUMN user_records.record_id IS 'Auto-incrementing primary key';
+          COMMENT ON COLUMN user_records.user_id IS 'User identifier for RLS policy enforcement';
+          COMMENT ON COLUMN user_records.email IS 'User email address';
+          COMMENT ON COLUMN user_records.data IS 'JSONB column for flexible business data';
+          COMMENT ON COLUMN user_records.pii_fields IS 'JSONB column for sensitive personally identifiable information';
+          COMMENT ON COLUMN user_records.created_at IS 'Timestamp when record was created';
+          COMMENT ON COLUMN user_records.record_type IS 'Classification for query filtering';
+          EOSQL
+          
+          cat > /home/ec2-user/database-setup/rls_policies.sql <<'EOSQL'
+          -- Aurora PostgreSQL Row-Level Security Policies
+          -- Requirements: 6.2, 6.3, 6.4, 6.5
+          
+          -- Enable Row-Level Security
+          ALTER TABLE user_records ENABLE ROW LEVEL SECURITY;
+          
+          -- Drop existing policy if it exists
+          DROP POLICY IF EXISTS user_isolation_policy ON user_records;
+          
+          -- Create RLS policy
+          CREATE POLICY user_isolation_policy ON user_records
+              FOR ALL
+              USING (user_id = current_setting('app.current_user_id', true)::VARCHAR)
+              WITH CHECK (user_id = current_setting('app.current_user_id', true)::VARCHAR);
+          
+          -- Create scoped user role
+          DROP ROLE IF EXISTS app_user;
+          CREATE ROLE app_user;
+          
+          -- Grant permissions
+          GRANT SELECT, INSERT, UPDATE, DELETE ON user_records TO app_user;
+          GRANT USAGE, SELECT ON SEQUENCE user_records_record_id_seq TO app_user;
+          
+          -- Create application user
+          DROP USER IF EXISTS demo_app_user;
+          CREATE USER demo_app_user WITH PASSWORD 'CHANGE_ME_IN_PRODUCTION';
+          GRANT app_user TO demo_app_user;
+          
+          -- Force RLS for all users
+          ALTER TABLE user_records FORCE ROW LEVEL SECURITY;
+          
+          -- Add comments
+          COMMENT ON POLICY user_isolation_policy ON user_records IS 
+              'Enforces user-level data isolation using session variable app.current_user_id';
+          COMMENT ON ROLE app_user IS 
+              'Base role for application database access with RLS enforcement';
+          EOSQL
+          
+          # Create setup script
+          cat > /home/ec2-user/database-setup/setup.sh <<'EOSCRIPT'
+          #!/bin/bash
+          set -e
+          
+          echo "========================================="
+          echo "Aurora Database Setup"
+          echo "========================================="
+          echo ""
+          
+          # Source connection info
+          source /home/ec2-user/database-setup/connection-info.txt
+          
+          echo "Executing schema setup..."
+          psql -h $AURORA_ENDPOINT -U $DB_USERNAME -d $DB_NAME -f /home/ec2-user/database-setup/aurora_schema.sql
+          echo "✓ Schema setup complete"
+          echo ""
+          
+          echo "Executing RLS policies setup..."
+          psql -h $AURORA_ENDPOINT -U $DB_USERNAME -d $DB_NAME -f /home/ec2-user/database-setup/rls_policies.sql
+          echo "✓ RLS policies setup complete"
+          echo ""
+          
+          echo "Verifying RLS configuration..."
+          psql -h $AURORA_ENDPOINT -U $DB_USERNAME -d $DB_NAME -c "SELECT tablename, rowsecurity FROM pg_tables WHERE tablename = 'user_records';"
+          echo ""
+          
+          echo "========================================="
+          echo "Database Setup Complete!"
+          echo "========================================="
+          EOSCRIPT
+          
+          chmod +x /home/ec2-user/database-setup/setup.sh
+          chown -R ec2-user:ec2-user /home/ec2-user/database-setup
+          
+          # Run the setup automatically
+          su - ec2-user -c "/home/ec2-user/database-setup/setup.sh" > /var/log/database-setup.log 2>&1
+          
+          # Signal completion
+          echo "Bastion host setup complete" > /tmp/bastion-ready
+          
+      Tags:
+        - Key: Name
+          Value: !Sub '${StackName}-bastion-host'
+        - Key: Purpose
+          Value: 'Temporary database setup'
+
+Outputs:
+  BastionHostId:
+    Description: Bastion Host Instance ID
+    Value: !Ref BastionHost
+  
+  BastionPublicIP:
+    Description: Bastion Host Public IP Address
+    Value: !GetAtt BastionHost.PublicIp
+  
+  BastionSecurityGroupId:
+    Description: Bastion Security Group ID
+    Value: !Ref BastionSecurityGroup
+  
+  SSHCommand:
+    Description: SSH command to connect to bastion host
+    Value: !Sub 'ssh -i ${KeyPairName}.pem ec2-user@${BastionHost.PublicIp}'
+  
+  SSMCommand:
+    Description: AWS Systems Manager Session Manager command
+    Value: !Sub 'aws ssm start-session --target ${BastionHost}'
+  
+  SetupInstructions:
+    Description: Instructions for database setup
+    Value: !Sub |
+      The database schema and RLS policies have been automatically set up during instance launch.
+      
+      To verify or re-run setup:
+      1. Connect via SSH: ssh -i ${KeyPairName}.pem ec2-user@${BastionHost.PublicIp}
+      2. Or via SSM: aws ssm start-session --target ${BastionHost}
+      3. Run: /home/ec2-user/database-setup/setup.sh
+      
+      To connect to Aurora directly:
+      psql -h [endpoint] -U [username] -d demo_db
+      
+      Connection details are in: /home/ec2-user/database-setup/connection-info.txt
+      Setup logs are in: /var/log/database-setup.log

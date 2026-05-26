@@ -1,0 +1,395 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Production AI Agent Security Demo - Main Stack with Nested Stacks'
+
+Parameters:
+  DemoEnvironment:
+    Type: String
+    Default: 'demo'
+    Description: 'Environment name for resource tagging'
+    
+  DynamoDBTableName:
+    Type: String
+    Default: 'production-demo-user-records'
+    Description: 'Name for DynamoDB table'
+    
+  AuroraClusterName:
+    Type: String
+    Default: 'production-demo-cluster'
+    Description: 'Name for Aurora PostgreSQL cluster'
+    
+  AuroraDatabaseName:
+    Type: String
+    Default: 'demo_db'
+    Description: 'Database name within Aurora cluster'
+    
+  QueryVolumeThreshold:
+    Type: Number
+    Default: 100
+    Description: 'Alarm threshold for queries per minute per user'
+    
+  AlarmEmailAddress:
+    Type: String
+    Default: 'security-team@example.com'
+    Description: 'Email address for CloudWatch alarm notifications'
+    
+  TemplatesBucketName:
+    Type: String
+    Description: 'S3 bucket containing nested stack templates'
+  
+  CodeVersion:
+    Type: String
+    Default: 'v1'
+    Description: 'Version identifier to force Lambda code updates'
+
+Resources:
+  # Network Stack - VPC, Subnets, Security Groups
+  NetworkStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: !Sub 'https://${TemplatesBucketName}.s3.${AWS::Region}.amazonaws.com/nested-stacks/network-stack.yaml'
+      Parameters:
+        DemoEnvironment: !Ref DemoEnvironment
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+        - Key: StackType
+          Value: Network
+
+  # Cognito Stack - User Pool and Authentication
+  CognitoStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: !Sub 'https://${TemplatesBucketName}.s3.${AWS::Region}.amazonaws.com/nested-stacks/cognito-stack.yaml'
+      Parameters:
+        DemoEnvironment: !Ref DemoEnvironment
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+        - Key: StackType
+          Value: Cognito
+
+  # Database Stack - DynamoDB and Aurora
+  DatabaseStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: NetworkStack
+    Properties:
+      TemplateURL: !Sub 'https://${TemplatesBucketName}.s3.${AWS::Region}.amazonaws.com/nested-stacks/database-stack.yaml'
+      Parameters:
+        DemoEnvironment: !Ref DemoEnvironment
+        DynamoDBTableName: !Ref DynamoDBTableName
+        AuroraClusterName: !Ref AuroraClusterName
+        AuroraDatabaseName: !Ref AuroraDatabaseName
+        VPCId: !GetAtt NetworkStack.Outputs.VPCId
+        PrivateSubnet1Id: !GetAtt NetworkStack.Outputs.PrivateSubnet1Id
+        PrivateSubnet2Id: !GetAtt NetworkStack.Outputs.PrivateSubnet2Id
+        AuroraSecurityGroupId: !GetAtt NetworkStack.Outputs.AuroraSecurityGroupId
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+        - Key: StackType
+          Value: Database
+
+  # Lambda Stack - JWT Authorizer and Agent Handler
+  LambdaStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn:
+      - NetworkStack
+      - CognitoStack
+      - DatabaseStack
+    Properties:
+      TemplateURL: !Sub 'https://${TemplatesBucketName}.s3.${AWS::Region}.amazonaws.com/nested-stacks/lambda-stack.yaml'
+      Parameters:
+        DemoEnvironment: !Ref DemoEnvironment
+        CognitoUserPoolId: !GetAtt CognitoStack.Outputs.UserPoolId
+        CognitoRegion: !Ref AWS::Region
+        CognitoClientId: !GetAtt CognitoStack.Outputs.UserPoolClientId
+        DynamoDBTableName: !GetAtt DatabaseStack.Outputs.DynamoDBTableName
+        DynamoDBTableArn: !GetAtt DatabaseStack.Outputs.DynamoDBTableArn
+        DynamoDBScopedRoleArn: !GetAtt DatabaseStack.Outputs.DynamoDBScopedRoleArn
+        AuroraClusterEndpoint: !GetAtt DatabaseStack.Outputs.AuroraClusterEndpoint
+        AuroraClusterArn: !GetAtt DatabaseStack.Outputs.AuroraClusterArn
+        AuroraSecretArn: !GetAtt DatabaseStack.Outputs.AuroraSecretArn
+        AuroraAppUserSecretArn: !GetAtt DatabaseStack.Outputs.AuroraAppUserSecretArn
+        VPCId: !GetAtt NetworkStack.Outputs.VPCId
+        PrivateSubnet1Id: !GetAtt NetworkStack.Outputs.PrivateSubnet1Id
+        PrivateSubnet2Id: !GetAtt NetworkStack.Outputs.PrivateSubnet2Id
+        LambdaSecurityGroupId: !GetAtt NetworkStack.Outputs.LambdaSecurityGroupId
+        CodeVersion: !Ref CodeVersion
+        WebSocketApiEndpoint: 'PLACEHOLDER'
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+        - Key: StackType
+          Value: Lambda
+
+  # API Stack - WebSocket API Gateway
+  APIStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn:
+      - CognitoStack
+      - LambdaStack
+    Properties:
+      TemplateURL: !Sub 'https://${TemplatesBucketName}.s3.${AWS::Region}.amazonaws.com/nested-stacks/api-stack.yaml'
+      Parameters:
+        DemoEnvironment: !Ref DemoEnvironment
+        CognitoUserPoolId: !GetAtt CognitoStack.Outputs.UserPoolId
+        CognitoRegion: !Ref AWS::Region
+        CognitoClientId: !GetAtt CognitoStack.Outputs.UserPoolClientId
+        JWTAuthorizerLambdaArn: !GetAtt LambdaStack.Outputs.JWTAuthorizerArn
+        AgentHandlerLambdaArn: !GetAtt LambdaStack.Outputs.AgentHandlerArn
+        ConnectionTableName: !Sub '${DemoEnvironment}-websocket-connections'
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+        - Key: StackType
+          Value: API
+
+  # Web UI Stack - S3 + CloudFront
+  WebUIStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn:
+      - CognitoStack
+      - APIStack
+    Properties:
+      TemplateURL: !Sub 'https://${TemplatesBucketName}.s3.${AWS::Region}.amazonaws.com/nested-stacks/web-ui-stack.yaml'
+      Parameters:
+        DemoEnvironment: !Ref DemoEnvironment
+        CognitoUserPoolId: !GetAtt CognitoStack.Outputs.UserPoolId
+        CognitoClientId: !GetAtt CognitoStack.Outputs.UserPoolClientId
+        CognitoDomain: !GetAtt CognitoStack.Outputs.UserPoolDomain
+        WebSocketApiEndpoint: !GetAtt APIStack.Outputs.WebSocketApiEndpoint
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+        - Key: StackType
+          Value: WebUI
+
+  # Monitoring Stack - CloudWatch Dashboard and Alarms
+  MonitoringStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn:
+      - APIStack
+      - LambdaStack
+    Properties:
+      TemplateURL: !Sub 'https://${TemplatesBucketName}.s3.${AWS::Region}.amazonaws.com/nested-stacks/monitoring-stack.yaml'
+      Parameters:
+        DemoEnvironment: !Ref DemoEnvironment
+        QueryVolumeThreshold: !Ref QueryVolumeThreshold
+        AlarmEmailAddress: !Ref AlarmEmailAddress
+        WebSocketApiId: !GetAtt APIStack.Outputs.WebSocketApiId
+        AgentHandlerFunctionName: !GetAtt LambdaStack.Outputs.AgentHandlerFunctionName
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+        - Key: StackType
+          Value: Monitoring
+
+  # Custom Resource Lambda Role for updating Lambda environment variables
+  UpdateLambdaEnvRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: UpdateLambdaConfig
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - lambda:UpdateFunctionConfiguration
+                  - lambda:GetFunctionConfiguration
+                Resource: !GetAtt LambdaStack.Outputs.AgentHandlerArn
+
+  # Custom Resource Lambda to update WebSocket endpoint
+  UpdateLambdaEnvFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: APIStack
+    Properties:
+      Runtime: python3.12
+      Handler: index.lambda_handler
+      Role: !GetAtt UpdateLambdaEnvRole.Arn
+      Timeout: 60
+      Code:
+        ZipFile: |
+          import json
+          import boto3
+          import cfnresponse
+          
+          lambda_client = boto3.client('lambda')
+          
+          def lambda_handler(event, context):
+              try:
+                  print(f"Event: {json.dumps(event)}")
+                  
+                  if event['RequestType'] == 'Delete':
+                      cfnresponse.send(event, context, cfnresponse.SUCCESS, {})
+                      return
+                  
+                  function_name = event['ResourceProperties']['FunctionName']
+                  websocket_endpoint = event['ResourceProperties']['WebSocketEndpoint']
+                  
+                  # Get current configuration
+                  response = lambda_client.get_function_configuration(FunctionName=function_name)
+                  current_env = response.get('Environment', {}).get('Variables', {})
+                  
+                  # Update WebSocket endpoint
+                  current_env['WEBSOCKET_API_ENDPOINT'] = websocket_endpoint
+                  
+                  # Update Lambda configuration
+                  lambda_client.update_function_configuration(
+                      FunctionName=function_name,
+                      Environment={'Variables': current_env}
+                  )
+                  
+                  print(f"Updated {function_name} with WebSocket endpoint: {websocket_endpoint}")
+                  cfnresponse.send(event, context, cfnresponse.SUCCESS, {
+                      'Message': f'Successfully updated WebSocket endpoint'
+                  })
+                  
+              except Exception as e:
+                  print(f"Error: {str(e)}")
+                  cfnresponse.send(event, context, cfnresponse.FAILED, {
+                      'Message': str(e)
+                  })
+
+  # Custom Resource to trigger the update
+  UpdateAgentHandlerWebSocketEndpoint:
+    Type: Custom::UpdateLambdaEnv
+    DependsOn:
+      - APIStack
+      - UpdateLambdaEnvFunction
+    Properties:
+      ServiceToken: !GetAtt UpdateLambdaEnvFunction.Arn
+      FunctionName: !GetAtt LambdaStack.Outputs.AgentHandlerFunctionName
+      WebSocketEndpoint: !GetAtt APIStack.Outputs.WebSocketApiEndpoint
+      # Force update on every stack update by including CodeVersion
+      CodeVersion: !Ref CodeVersion
+
+Outputs:
+  VPCId:
+    Description: VPC ID
+    Value: !GetAtt NetworkStack.Outputs.VPCId
+    Export:
+      Name: !Sub '${AWS::StackName}-VPCId'
+  
+  CognitoUserPoolId:
+    Description: Cognito User Pool ID
+    Value: !GetAtt CognitoStack.Outputs.UserPoolId
+    Export:
+      Name: !Sub '${AWS::StackName}-CognitoUserPoolId'
+  
+  CognitoUserPoolClientId:
+    Description: Cognito User Pool Client ID
+    Value: !GetAtt CognitoStack.Outputs.UserPoolClientId
+    Export:
+      Name: !Sub '${AWS::StackName}-CognitoUserPoolClientId'
+  
+  DynamoDBTableName:
+    Description: DynamoDB Table Name
+    Value: !GetAtt DatabaseStack.Outputs.DynamoDBTableName
+    Export:
+      Name: !Sub '${AWS::StackName}-DynamoDBTableName'
+  
+  DynamoDBTableArn:
+    Description: DynamoDB Table ARN
+    Value: !GetAtt DatabaseStack.Outputs.DynamoDBTableArn
+    Export:
+      Name: !Sub '${AWS::StackName}-DynamoDBTableArn'
+  
+  AuroraClusterEndpoint:
+    Description: Aurora Cluster Endpoint
+    Value: !GetAtt DatabaseStack.Outputs.AuroraClusterEndpoint
+    Export:
+      Name: !Sub '${AWS::StackName}-AuroraClusterEndpoint'
+  
+  AuroraSecretArn:
+    Description: Aurora Master Secret ARN
+    Value: !GetAtt DatabaseStack.Outputs.AuroraSecretArn
+    Export:
+      Name: !Sub '${AWS::StackName}-AuroraSecretArn'
+
+  JWTAuthorizerArn:
+    Description: JWT Authorizer Lambda ARN
+    Value: !GetAtt LambdaStack.Outputs.JWTAuthorizerArn
+    Export:
+      Name: !Sub '${AWS::StackName}-JWTAuthorizerArn'
+
+  AgentHandlerArn:
+    Description: Agent Handler Lambda ARN
+    Value: !GetAtt LambdaStack.Outputs.AgentHandlerArn
+    Export:
+      Name: !Sub '${AWS::StackName}-AgentHandlerArn'
+
+  WebSocketApiId:
+    Description: WebSocket API ID
+    Value: !GetAtt APIStack.Outputs.WebSocketApiId
+    Export:
+      Name: !Sub '${AWS::StackName}-WebSocketApiId'
+
+  WebSocketApiEndpoint:
+    Description: WebSocket API Endpoint URL
+    Value: !GetAtt APIStack.Outputs.WebSocketApiEndpoint
+    Export:
+      Name: !Sub '${AWS::StackName}-WebSocketApiEndpoint'
+
+  ConnectionTableName:
+    Description: WebSocket Connection Table Name
+    Value: !GetAtt APIStack.Outputs.ConnectionTableName
+    Export:
+      Name: !Sub '${AWS::StackName}-ConnectionTableName'
+
+  WebUIBucketName:
+    Description: S3 Bucket Name for Web UI
+    Value: !GetAtt WebUIStack.Outputs.WebUIBucketName
+    Export:
+      Name: !Sub '${AWS::StackName}-WebUIBucketName'
+
+  CloudFrontDistributionId:
+    Description: CloudFront Distribution ID
+    Value: !GetAtt WebUIStack.Outputs.CloudFrontDistributionId
+    Export:
+      Name: !Sub '${AWS::StackName}-CloudFrontDistributionId'
+
+  CloudFrontDomainName:
+    Description: CloudFront Distribution Domain Name
+    Value: !GetAtt WebUIStack.Outputs.CloudFrontDistributionDomainName
+    Export:
+      Name: !Sub '${AWS::StackName}-CloudFrontDomainName'
+
+  WebUIURL:
+    Description: Web UI URL (CloudFront)
+    Value: !GetAtt WebUIStack.Outputs.WebUIURL
+    Export:
+      Name: !Sub '${AWS::StackName}-WebUIURL'
+
+  DashboardName:
+    Description: CloudWatch Dashboard Name
+    Value: !GetAtt MonitoringStack.Outputs.DashboardName
+    Export:
+      Name: !Sub '${AWS::StackName}-DashboardName'
+
+  SecurityAlarmTopicArn:
+    Description: Security Alarm SNS Topic ARN
+    Value: !GetAtt MonitoringStack.Outputs.SecurityAlarmTopicArn
+    Export:
+      Name: !Sub '${AWS::StackName}-SecurityAlarmTopicArn'
+
+  OperationalAlarmTopicArn:
+    Description: Operational Alarm SNS Topic ARN
+    Value: !GetAtt MonitoringStack.Outputs.OperationalAlarmTopicArn
+    Export:
+      Name: !Sub '${AWS::StackName}-OperationalAlarmTopicArn'
+
+  CriticalSecurityTopicArn:
+    Description: Critical Security SNS Topic ARN
+    Value: !GetAtt MonitoringStack.Outputs.CriticalSecurityTopicArn
+    Export:
+      Name: !Sub '${AWS::StackName}-CriticalSecurityTopicArn'

@@ -1,0 +1,5 @@
+# Services directory
+# This directory will contain:
+# - WebSocket client for real-time communication
+# - Cognito authentication service
+# - API client utilities

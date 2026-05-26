@@ -1,0 +1,397 @@
+# ============================================
+# AWS AI Agent Security Demo - .gitignore
+# ============================================
+
+# ============================================
+# Secrets & Credentials (CRITICAL - NEVER COMMIT)
+# ============================================
+keys/
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.crt
+*.cer
+*.der
+*_rsa
+*_rsa.pub
+*.env
+.env
+.env.*
+!.env.example
+secrets/
+credentials/
+auth_*.json
+cognito_auth_result.json
+test_cognito_auth.json
+test_auth_event.json
+test_websocket_auth_event*.json
+
+# AWS Credentials
+.aws/
+aws-credentials.json
+config.json
+
+# ============================================
+# Python
+# ============================================
+# Virtual Environments
+venv/
+.venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+pythonenv*/
+
+# Python Cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Distribution / Packaging
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# PyInstaller
+*.manifest
+*.spec
+
+# Unit test / coverage reports
+htmlcov/
+.tox/
+.nox/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+*.py,cover
+.hypothesis/
+.pytest_cache/
+cover/
+
+# Jupyter Notebook
+.ipynb_checkpoints
+
+# pyenv
+.python-version
+
+# Celery
+celerybeat-schedule
+celerybeat.pid
+
+# SageMath parsed files
+*.sage.py
+
+# Environments
+.spyderproject
+.spyproject
+
+# mypy
+.mypy_cache/
+.dmypy.json
+dmypy.json
+
+# Pyre type checker
+.pyre/
+
+# pytype static type analyzer
+.pytype/
+
+# Cython debug symbols
+cython_debug/
+
+# ============================================
+# Node.js / React (web-ui)
+# ============================================
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+lerna-debug.log*
+.pnpm-debug.log*
+
+# Testing
+coverage/
+.nyc_output
+
+# Production builds
+build/
+dist/
+*.tsbuildinfo
+
+# Misc
+.DS_Store
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# ============================================
+# AWS / CloudFormation
+# ============================================
+# Packaged templates
+packaged-*.yaml
+packaged-*.yml
+
+# CloudFormation outputs
+cfn-outputs.json
+stack-outputs.json
+outputs.json
+
+# SAM
+.aws-sam/
+samconfig.toml
+
+# CDK
+.cdk.staging/
+cdk.out/
+cdk.context.json
+
+# ============================================
+# Lambda Deployment Artifacts
+# ============================================
+# Lambda ZIP files
+*.zip
+!lambda_layer/*.zip
+lambda-deploy.zip
+agent-handler-*.zip
+jwt-authorizer-*.zip
+risk-calculator-*.zip
+
+# Lambda layers
+lambda_layer/python/
+lambda_layer/*.zip
+
+# ============================================
+# Database
+# ============================================
+# Local database files
+*.db
+*.sqlite
+*.sqlite3
+
+# Database dumps
+*.sql.gz
+*.dump
+*.backup
+
+# ============================================
+# IDE / Editor
+# ============================================
+# VSCode
+.vscode/
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+!.vscode/*.code-snippets
+*.code-workspace
+
+# JetBrains IDEs
+.idea/
+*.iml
+*.iws
+*.ipr
+out/
+
+# Sublime Text
+*.sublime-project
+*.sublime-workspace
+
+# Vim
+[._]*.s[a-v][a-z]
+[._]*.sw[a-p]
+[._]s[a-rt-v][a-z]
+[._]ss[a-gi-z]
+[._]sw[a-p]
+Session.vim
+Sessionx.vim
+.netrwhist
+*~
+
+# Emacs
+*~
+\#*\#
+/.emacs.desktop
+/.emacs.desktop.lock
+*.elc
+auto-save-list
+tramp
+.\#*
+
+# ============================================
+# Operating System
+# ============================================
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon
+._*
+.DocumentRevisions-V100
+.fseventsd
+.Spotlight-V100
+.TemporaryItems
+.Trashes
+.VolumeIcon.icns
+.com.apple.timemachine.donotpresent
+.AppleDB
+.AppleDesktop
+Network Trash Folder
+Temporary Items
+.apdisk
+
+# Windows
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+*.stackdump
+[Dd]esktop.ini
+$RECYCLE.BIN/
+*.cab
+*.msi
+*.msix
+*.msm
+*.msp
+*.lnk
+
+# Linux
+*~
+.fuse_hidden*
+.directory
+.Trash-*
+.nfs*
+
+# ============================================
+# Logs
+# ============================================
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+pip-log.txt
+pip-delete-this-directory.txt
+
+# ============================================
+# Temporary Files
+# ============================================
+tmp/
+temp/
+*.tmp
+*.temp
+*.swp
+*.swo
+*.bak
+*.backup
+*.orig
+*.rej
+*~
+
+# ============================================
+# Test Data & Responses
+# ============================================
+# Test JSON responses (these appear to be temporary test files)
+response.json
+test_data.json
+auth_response*.json
+test_rls_*.py
+
+# ============================================
+# Documentation Artifacts
+# ============================================
+# Microsoft Office temporary files
+~$*.doc*
+~$*.xls*
+~$*.ppt*
+*.docx
+*.xlsx
+*.pptx
+
+# Draft files
+draft.txt
+notes.txt
+scratch.txt
+
+# ============================================
+# Deployment & Build Artifacts
+# ============================================
+# Shell script outputs
+*.out
+*.err
+
+# Terraform (if used)
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.lock.hcl
+
+# ============================================
+# Project-Specific
+# ============================================
+# Checkpoint and phase completion files (keep in repo for documentation)
+# CHECKPOINT_*.md
+# PHASE*.md
+# *_COMPLETION.md
+# *_VERIFICATION.md
+# *_SUMMARY.md
+
+# Deployment verification files (keep in repo)
+# DEPLOYMENT_*.md
+# *_DEPLOYED.md
+# *_FIX_*.md
+
+# Task implementation files (keep in repo)
+# TASK_*.md
+# *_IMPLEMENTATION*.md
+
+# Keep README files
+# README*.md
+
+# ============================================
+# Kiro IDE
+# ============================================
+.kiro/
+
+# ============================================
+# Allow Specific Files
+# ============================================
+# Allow example/template files
+!.env.example
+!config.example.json
+!template.yaml
+
+# Allow documentation
+!README.md
+!CONTRIBUTING.md
+!LICENSE
+!CHANGELOG.md
+
+# ============================================
+# END
+# ============================================

@@ -1,0 +1,287 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Lambda Functions Stack - JWT Authorizer and Agent Handler'
+
+Parameters:
+  DemoEnvironment:
+    Type: String
+    Description: 'Environment name for resource tagging'
+  
+  CognitoUserPoolId:
+    Type: String
+    Description: 'Cognito User Pool ID for JWT validation'
+  
+  CognitoRegion:
+    Type: String
+    Default: 'us-east-1'
+    Description: 'AWS region for Cognito User Pool'
+  
+  CognitoClientId:
+    Type: String
+    Description: 'Cognito User Pool Client ID'
+  
+  DynamoDBTableName:
+    Type: String
+    Description: 'DynamoDB table name for user records'
+  
+  DynamoDBTableArn:
+    Type: String
+    Description: 'DynamoDB table ARN for IAM permissions'
+  
+  AuroraClusterEndpoint:
+    Type: String
+    Description: 'Aurora cluster endpoint'
+  
+  AuroraClusterArn:
+    Type: String
+    Description: 'Aurora cluster ARN for RDS Data API'
+  
+  AuroraSecretArn:
+    Type: String
+    Description: 'Aurora master secret ARN'
+  
+  AuroraAppUserSecretArn:
+    Type: String
+    Description: 'Aurora application user secret ARN (for RLS-enforced queries)'
+  
+  DynamoDBScopedRoleArn:
+    Type: String
+    Description: 'DynamoDB scoped role ARN for session tag-based access'
+  
+  VPCId:
+    Type: String
+    Description: 'VPC ID for Lambda functions'
+  
+  PrivateSubnet1Id:
+    Type: String
+    Description: 'Private subnet 1 ID'
+  
+  PrivateSubnet2Id:
+    Type: String
+    Description: 'Private subnet 2 ID'
+  
+  LambdaSecurityGroupId:
+    Type: String
+    Description: 'Security group ID for Lambda functions'
+  
+  CodeVersion:
+    Type: String
+    Default: 'v1'
+    Description: 'Version identifier to force Lambda code updates'
+  
+  WebSocketApiEndpoint:
+    Type: String
+    Description: 'WebSocket API endpoint URL'
+
+
+Resources:
+  # Lambda Layer for shared dependencies (PyJWT, cryptography, psycopg2, boto3)
+  DependenciesLayer:
+    Type: AWS::Lambda::LayerVersion
+    Properties:
+      LayerName: !Sub '${DemoEnvironment}-lambda-dependencies'
+      Description: 'Shared dependencies for Lambda functions'
+      Content:
+        S3Bucket: !Sub '${DemoEnvironment}-lambda-code-${AWS::AccountId}'
+        S3Key: 'layers/dependencies-layer.zip'
+      CompatibleRuntimes:
+        - python3.12
+      CompatibleArchitectures:
+        - x86_64
+
+  # IAM Role for JWT Authorizer Lambda
+  JWTAuthorizerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+
+  # JWT Authorizer Lambda Function
+  JWTAuthorizerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.12
+      Handler: index.lambda_handler
+      Role: !GetAtt JWTAuthorizerRole.Arn
+      Timeout: 30
+      MemorySize: 256
+      Layers:
+        - !Ref DependenciesLayer
+      Environment:
+        Variables:
+          USER_POOL_ID: !Ref CognitoUserPoolId
+          COGNITO_REGION: !Ref CognitoRegion
+          CLIENT_ID: !Ref CognitoClientId
+      Code:
+        S3Bucket: !Sub '${DemoEnvironment}-lambda-code-${AWS::AccountId}'
+        S3Key: 'functions/jwt-authorizer.zip'
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+
+  # IAM Role for Agent Handler Lambda
+  AgentHandlerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+      Policies:
+        - PolicyName: BedrockAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                  - bedrock:InvokeModelWithResponseStream
+                Resource: '*'
+        - PolicyName: DynamoDBAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:Scan
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                Resource: !Ref DynamoDBTableArn
+        - PolicyName: SecretsManagerAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: 
+                  - !Ref AuroraSecretArn
+                  - !Ref AuroraAppUserSecretArn
+        - PolicyName: RDSDataAPIAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - rds-data:ExecuteStatement
+                  - rds-data:BatchExecuteStatement
+                  - rds-data:BeginTransaction
+                  - rds-data:CommitTransaction
+                  - rds-data:RollbackTransaction
+                Resource: !Ref AuroraClusterArn
+        - PolicyName: WebSocketManagementAPI
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - execute-api:ManageConnections
+                Resource: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:*/*'
+        - PolicyName: CloudWatchMetrics
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - cloudwatch:PutMetricData
+                Resource: '*'
+        - PolicyName: STSAssumeRole
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sts:AssumeRole
+                Resource: !Ref DynamoDBScopedRoleArn
+              - Effect: Allow
+                Action:
+                  - sts:TagSession
+                Resource: '*'
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+
+  # Agent Handler Lambda Function
+  AgentHandlerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.12
+      Handler: index.lambda_handler
+      Role: !GetAtt AgentHandlerRole.Arn
+      Timeout: 300
+      MemorySize: 1024
+      Layers:
+        - !Ref DependenciesLayer
+      VpcConfig:
+        SecurityGroupIds:
+          - !Ref LambdaSecurityGroupId
+        SubnetIds:
+          - !Ref PrivateSubnet1Id
+          - !Ref PrivateSubnet2Id
+      Environment:
+        Variables:
+          DYNAMODB_TABLE_NAME: !Ref DynamoDBTableName
+          AURORA_CLUSTER_ENDPOINT: !Ref AuroraClusterEndpoint
+          AURORA_CLUSTER_ARN: !Ref AuroraClusterArn
+          AURORA_SECRET_ARN: !Ref AuroraSecretArn
+          AURORA_APP_USER_SECRET_ARN: !Ref AuroraAppUserSecretArn
+          AURORA_DATABASE_NAME: 'demo_db'
+          SCOPED_ROLE_ARN: !Ref DynamoDBScopedRoleArn
+          COGNITO_USER_POOL_ID: !Ref CognitoUserPoolId
+          COGNITO_REGION: !Ref CognitoRegion
+          BEDROCK_MODEL_ID: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0'
+          BEDROCK_REGION: !Ref AWS::Region
+          CLOUDWATCH_NAMESPACE: 'ProductionAIAgentDemo'
+          WEBSOCKET_API_ENDPOINT: !Ref WebSocketApiEndpoint
+      Code:
+        S3Bucket: !Sub '${DemoEnvironment}-lambda-code-${AWS::AccountId}'
+        S3Key: !Sub 'functions/agent-handler-${CodeVersion}.zip'
+      Description: !Sub 'Agent Handler Lambda - Code Version: ${CodeVersion}'
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+        - Key: CodeVersion
+          Value: !Ref CodeVersion
+
+Outputs:
+  JWTAuthorizerArn:
+    Description: JWT Authorizer Lambda ARN
+    Value: !GetAtt JWTAuthorizerFunction.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-JWTAuthorizerArn'
+
+  AgentHandlerArn:
+    Description: Agent Handler Lambda ARN
+    Value: !GetAtt AgentHandlerFunction.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-AgentHandlerArn'
+
+  AgentHandlerFunctionName:
+    Description: Agent Handler Lambda Function Name
+    Value: !Ref AgentHandlerFunction
+    Export:
+      Name: !Sub '${AWS::StackName}-AgentHandlerFunctionName'
+
+  DependenciesLayerArn:
+    Description: Lambda Dependencies Layer ARN
+    Value: !Ref DependenciesLayer
+    Export:
+      Name: !Sub '${AWS::StackName}-DependenciesLayerArn'

@@ -1,0 +1,42 @@
+[
+  {
+    "ParameterKey": "DemoEnvironment",
+    "ParameterValue": "demo"
+  },
+  {
+    "ParameterKey": "DynamoDBTableName",
+    "ParameterValue": "demo-user-records"
+  },
+  {
+    "ParameterKey": "AuroraClusterName",
+    "ParameterValue": "demo-cluster"
+  },
+  {
+    "ParameterKey": "AuroraDatabaseName",
+    "ParameterValue": "demo_db"
+  },
+  {
+    "ParameterKey": "QueryVolumeThreshold",
+    "ParameterValue": "100"
+  },
+  {
+    "ParameterKey": "RecordCountThreshold",
+    "ParameterValue": "1000"
+  },
+  {
+    "ParameterKey": "TokenExpirationSeconds",
+    "ParameterValue": "3600"
+  },
+  {
+    "ParameterKey": "CredentialExpirationSeconds",
+    "ParameterValue": "900"
+  },
+  {
+    "ParameterKey": "AlarmEmailAddress",
+    "ParameterValue": "security-team@example.com"
+  },
+  {
+    "ParameterKey": "CodeVersion",
+    "ParameterValue": "v5"
+  }
+]

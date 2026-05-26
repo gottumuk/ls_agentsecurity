@@ -1,0 +1,5 @@
+# Custom React Hooks directory
+# This directory will contain:
+# - useAuth hook for authentication state
+# - useWebSocket hook for WebSocket connections
+# - useChat hook for chat state management

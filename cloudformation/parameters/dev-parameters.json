@@ -1,0 +1,30 @@
+[
+  {
+    "ParameterKey": "DemoEnvironment",
+    "ParameterValue": "dev"
+  },
+  {
+    "ParameterKey": "DynamoDBTableName",
+    "ParameterValue": "dev-user-records"
+  },
+  {
+    "ParameterKey": "AuroraClusterName",
+    "ParameterValue": "dev-demo-cluster"
+  },
+  {
+    "ParameterKey": "AuroraDatabaseName",
+    "ParameterValue": "demo_db"
+  },
+  {
+    "ParameterKey": "QueryVolumeThreshold",
+    "ParameterValue": "50"
+  },
+  {
+    "ParameterKey": "AlarmEmailAddress",
+    "ParameterValue": "dev-team@example.com"
+  },
+  {
+    "ParameterKey": "TemplatesBucketName",
+    "ParameterValue": "ai-agent-demo-cfn-templates-862302363609"
+  }
+]

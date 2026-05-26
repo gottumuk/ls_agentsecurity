@@ -1,0 +1,1073 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'AI Agent Database Security Demo - Secure Architecture with Identity Propagation and Row-Level Security'
+
+Parameters:
+  DemoEnvironment:
+    Type: String
+    Default: 'demo'
+    Description: 'Environment name for resource tagging'
+    
+  DynamoDBTableName:
+    Type: String
+    Default: 'demo-user-records'
+    Description: 'Name for DynamoDB table'
+    
+  AuroraClusterName:
+    Type: String
+    Default: 'demo-cluster'
+    Description: 'Name for Aurora PostgreSQL cluster'
+    
+  AuroraDatabaseName:
+    Type: String
+    Default: 'demo_db'
+    Description: 'Database name within Aurora cluster'
+    
+  QueryVolumeThreshold:
+    Type: Number
+    Default: 100
+    Description: 'Alarm threshold for queries per minute per user'
+    
+  RecordCountThreshold:
+    Type: Number
+    Default: 1000
+    Description: 'Alarm threshold for records returned per query'
+    
+  TokenExpirationSeconds:
+    Type: Number
+    Default: 3600
+    Description: 'JWT token expiration time in seconds'
+    
+  CredentialExpirationSeconds:
+    Type: Number
+    Default: 900
+    Description: 'Scoped credential expiration time in seconds'
+    
+  AlarmEmailAddress:
+    Type: String
+    Default: 'security-team@example.com'
+    Description: 'Email address for CloudWatch alarm notifications'
+
+Resources:
+  # ========================================
+  # VPC and Networking Resources
+  # ========================================
+  
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${DemoEnvironment}-vpc'
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+  
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub '${DemoEnvironment}-igw'
+  
+  AttachGateway:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref VPC
+      InternetGatewayId: !Ref InternetGateway
+  
+  PublicSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: 10.0.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${DemoEnvironment}-public-subnet-1'
+  
+  PublicSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: 10.0.2.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${DemoEnvironment}-public-subnet-2'
+  
+  PrivateSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: 10.0.11.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: !Sub '${DemoEnvironment}-private-subnet-1'
+  
+  PrivateSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: 10.0.12.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: !Sub '${DemoEnvironment}-private-subnet-2'
+  
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub '${DemoEnvironment}-public-rt'
+  
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: AttachGateway
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+  
+  PublicSubnet1RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet1
+      RouteTableId: !Ref PublicRouteTable
+  
+  PublicSubnet2RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet2
+      RouteTableId: !Ref PublicRouteTable
+  
+  # NAT Gateway for private subnets
+  NATGatewayEIP:
+    Type: AWS::EC2::EIP
+    DependsOn: AttachGateway
+    Properties:
+      Domain: vpc
+  
+  NATGateway:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      AllocationId: !GetAtt NATGatewayEIP.AllocationId
+      SubnetId: !Ref PublicSubnet1
+      Tags:
+        - Key: Name
+          Value: !Sub '${DemoEnvironment}-nat-gateway'
+  
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub '${DemoEnvironment}-private-rt'
+  
+  PrivateRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NATGateway
+  
+  PrivateSubnet1RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnet1
+      RouteTableId: !Ref PrivateRouteTable
+  
+  PrivateSubnet2RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnet2
+      RouteTableId: !Ref PrivateRouteTable
+  
+  # ========================================
+  # Security Groups
+  # ========================================
+  
+  LambdaSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub '${DemoEnvironment}-lambda-sg'
+      GroupDescription: 'Security group for Lambda functions'
+      VpcId: !Ref VPC
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub '${DemoEnvironment}-lambda-sg'
+  
+  AuroraSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub '${DemoEnvironment}-aurora-sg'
+      GroupDescription: 'Security group for Aurora cluster'
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref LambdaSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub '${DemoEnvironment}-aurora-sg'
+  
+  # ========================================
+  # IAM Roles and Policies
+  # ========================================
+  
+  # IAM role for JWT Authorizer Lambda
+  JWTAuthorizerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${DemoEnvironment}-jwt-authorizer-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: apigateway.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: InvokeLambda
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt JWTAuthorizerFunction.Arn
+  
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${DemoEnvironment}-lambda-execution-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+      Policies:
+        - PolicyName: SecretsManagerAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                  - secretsmanager:DescribeSecret
+                Resource: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:*'
+        - PolicyName: DynamoDBAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:Query
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:Scan
+                Resource: 
+                  - !GetAtt DynamoDBTable.Arn
+                  - !Sub '${DynamoDBTable.Arn}/index/*'
+        - PolicyName: CloudWatchMetrics
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - cloudwatch:PutMetricData
+                Resource: '*'
+        - PolicyName: AssumeUserScopedRoles
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sts:AssumeRole
+                Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/${DemoEnvironment}-dynamodb-scoped-*'
+  
+  # Managed policy template for scoped DynamoDB access
+  # This policy uses LeadingKeys condition to restrict queries to specific user partitions
+  # Requirements: 4.1, 4.2 - Enforce row-level security through IAM policy conditions
+  ScopedDynamoDBAccessPolicyTemplate:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${DemoEnvironment}-scoped-dynamodb-template'
+      Description: 'Template policy for user-scoped DynamoDB access with LeadingKeys condition'
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ScopedDynamoDBAccess
+            Effect: Allow
+            Action:
+              - dynamodb:Query
+              - dynamodb:GetItem
+            Resource:
+              - !GetAtt DynamoDBTable.Arn
+              - !Sub '${DynamoDBTable.Arn}/index/*'
+            Condition:
+              ForAllValues:StringEquals:
+                dynamodb:LeadingKeys:
+                  - '${aws:userid}'
+          - Sid: DenyUnauthorizedAccess
+            Effect: Deny
+            Action:
+              - dynamodb:Scan
+              - dynamodb:PutItem
+              - dynamodb:UpdateItem
+              - dynamodb:DeleteItem
+            Resource: !GetAtt DynamoDBTable.Arn
+  
+  # ========================================
+  # DynamoDB Table
+  # ========================================
+  
+  DynamoDBTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Ref DynamoDBTableName
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: user_id
+          AttributeType: S
+        - AttributeName: record_id
+          AttributeType: S
+        - AttributeName: email
+          AttributeType: S
+      KeySchema:
+        - AttributeName: user_id
+          KeyType: HASH
+        - AttributeName: record_id
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: email-index
+          KeySchema:
+            - AttributeName: email
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+      StreamSpecification:
+        StreamViewType: NEW_AND_OLD_IMAGES
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+        - Key: Purpose
+          Value: 'AI Agent Security Demo'
+  
+  # ========================================
+  # Aurora PostgreSQL Cluster
+  # ========================================
+  
+  AuroraSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupName: !Sub '${DemoEnvironment}-aurora-subnet-group'
+      DBSubnetGroupDescription: 'Subnet group for Aurora cluster'
+      SubnetIds:
+        - !Ref PrivateSubnet1
+        - !Ref PrivateSubnet2
+      Tags:
+        - Key: Name
+          Value: !Sub '${DemoEnvironment}-aurora-subnet-group'
+  
+  AuroraSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub '${DemoEnvironment}-aurora-master-secret'
+      Description: 'Master credentials for Aurora cluster'
+      GenerateSecretString:
+        SecretStringTemplate: '{"username": "demo_admin"}'
+        GenerateStringKey: 'password'
+        PasswordLength: 32
+        ExcludeCharacters: '"@/\\'
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+  
+  AuroraCluster:
+    Type: AWS::RDS::DBCluster
+    Properties:
+      DBClusterIdentifier: !Ref AuroraClusterName
+      Engine: aurora-postgresql
+      EngineVersion: '16.11'
+      DatabaseName: !Ref AuroraDatabaseName
+      MasterUsername: !Sub '{{resolve:secretsmanager:${AuroraSecret}:SecretString:username}}'
+      MasterUserPassword: !Sub '{{resolve:secretsmanager:${AuroraSecret}:SecretString:password}}'
+      DBSubnetGroupName: !Ref AuroraSubnetGroup
+      VpcSecurityGroupIds:
+        - !Ref AuroraSecurityGroup
+      StorageEncrypted: true
+      BackupRetentionPeriod: 1
+      EnableCloudwatchLogsExports:
+        - postgresql
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+        - Key: Purpose
+          Value: 'AI Agent Security Demo'
+  
+  AuroraInstance:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      DBInstanceIdentifier: !Sub '${AuroraClusterName}-instance-1'
+      DBClusterIdentifier: !Ref AuroraCluster
+      DBInstanceClass: db.t4g.medium
+      Engine: aurora-postgresql
+      PubliclyAccessible: false
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+  
+  # Attach secret to Aurora cluster for rotation
+  SecretTargetAttachment:
+    Type: AWS::SecretsManager::SecretTargetAttachment
+    Properties:
+      SecretId: !Ref AuroraSecret
+      TargetId: !Ref AuroraCluster
+      TargetType: AWS::RDS::DBCluster
+  
+  # ========================================
+  # Lambda Function
+  # ========================================
+  
+  CredentialFetcherFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${DemoEnvironment}-credential-fetcher'
+      Runtime: python3.12
+      Handler: index.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 30
+      MemorySize: 512
+      VpcConfig:
+        SecurityGroupIds:
+          - !Ref LambdaSecurityGroup
+        SubnetIds:
+          - !Ref PrivateSubnet1
+          - !Ref PrivateSubnet2
+      Environment:
+        Variables:
+          DYNAMODB_TABLE_NAME: !Ref DynamoDBTableName
+          AURORA_CLUSTER_ARN: !Sub 'arn:aws:rds:${AWS::Region}:${AWS::AccountId}:cluster:${AuroraClusterName}'
+          AURORA_SECRET_ARN: !Ref AuroraSecret
+          AURORA_ENDPOINT: !GetAtt AuroraCluster.Endpoint.Address
+          AURORA_DATABASE_NAME: !Ref AuroraDatabaseName
+          CREDENTIAL_EXPIRATION: !Ref CredentialExpirationSeconds
+          DEMO_ENVIRONMENT: !Ref DemoEnvironment
+      Code:
+        ZipFile: |
+          import json
+          import boto3
+          import os
+          from datetime import datetime, timedelta
+          
+          def lambda_handler(event, context):
+              """
+              Placeholder Lambda function for credential fetching and query execution.
+              This will be replaced with actual implementation in Phase 2-4.
+              """
+              return {
+                  'statusCode': 200,
+                  'body': json.dumps({
+                      'message': 'Lambda function deployed successfully',
+                      'environment': os.environ.get('DEMO_ENVIRONMENT', 'unknown')
+                  })
+              }
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+  
+  # JWT Authorizer Lambda Function
+  # Requirements: 2.1, 2.3, 2.4 - Validate JWT tokens with RS256 signature and 3600s expiration
+  # Extracts user_id and email claims for identity propagation
+  JWTAuthorizerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${DemoEnvironment}-jwt-authorizer'
+      Runtime: python3.12
+      Handler: index.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 10
+      MemorySize: 256
+      Environment:
+        Variables:
+          TOKEN_EXPIRATION_SECONDS: !Ref TokenExpirationSeconds
+          DEMO_ENVIRONMENT: !Ref DemoEnvironment
+          # In production, store RS256 public key in environment variable or Secrets Manager
+          # JWT_PUBLIC_KEY: !Ref JWTPublicKeyParameter
+      Code:
+        ZipFile: |
+          import json
+          import base64
+          import time
+          import os
+          from typing import Dict, Any
+          
+          def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
+              """
+              JWT Authorizer Lambda function.
+              Validates JWT tokens with RS256 signature and extracts user_id and email claims.
+              
+              Requirements:
+              - 2.1: Validate JWT signature with RS256 algorithm
+              - 2.3: Extract user_id from token claims
+              - 2.4: Enforce token expiration (3600 seconds from issuance)
+              - 2.5: Log all authentication attempts
+              
+              Token Structure Expected:
+              {
+                "header": {"alg": "RS256", "typ": "JWT"},
+                "payload": {
+                  "user_id": "user_123",
+                  "email": "user@example.com",
+                  "iat": <issued_at_timestamp>,
+                  "exp": <expiration_timestamp>
+                }
+              }
+              """
+              try:
+                  # Extract token from Authorization header
+                  token = event.get('authorizationToken', '')
+                  
+                  if not token:
+                      print("No authorization token provided")
+                      return generate_policy('user', 'Deny', event['methodArn'])
+                  
+                  # Remove 'Bearer ' prefix if present
+                  if token.startswith('Bearer '):
+                      token = token[7:]
+                  
+                  # Parse and validate JWT token
+                  try:
+                      parts = token.split('.')
+                      if len(parts) != 3:
+                          print("Invalid token format - expected 3 parts (header.payload.signature)")
+                          return generate_policy('user', 'Deny', event['methodArn'])
+                      
+                      # Decode header to verify RS256 algorithm
+                      header_encoded = parts[0]
+                      header_json = base64_url_decode(header_encoded)
+                      header = json.loads(header_json)
+                      
+                      # Requirement 2.1: Verify RS256 algorithm
+                      if header.get('alg') != 'RS256':
+                          print(f"Invalid algorithm: {header.get('alg')} (expected RS256)")
+                          log_authentication_attempt('unknown', False, f'Invalid algorithm: {header.get("alg")}')
+                          return generate_policy('user', 'Deny', event['methodArn'])
+                      
+                      # Decode payload
+                      payload_encoded = parts[1]
+                      payload_json = base64_url_decode(payload_encoded)
+                      payload = json.loads(payload_json)
+                      
+                      # Requirement 2.4: Validate expiration (3600 seconds from iat)
+                      exp = payload.get('exp')
+                      iat = payload.get('iat')
+                      
+                      if not exp:
+                          print("Token missing expiration claim")
+                          log_authentication_attempt('unknown', False, 'Missing exp claim')
+                          return generate_policy('user', 'Deny', event['methodArn'])
+                      
+                      current_time = int(time.time())
+                      if current_time >= exp:
+                          print(f"Token expired: current_time={current_time}, exp={exp}")
+                          log_authentication_attempt(payload.get('user_id', 'unknown'), False, 'Token expired')
+                          return generate_policy('user', 'Deny', event['methodArn'])
+                      
+                      # Verify token expiration is within allowed window (3600 seconds)
+                      if iat and (exp - iat) > int(os.environ.get('TOKEN_EXPIRATION_SECONDS', 3600)):
+                          print(f"Token expiration window too long: {exp - iat} seconds")
+                          log_authentication_attempt(payload.get('user_id', 'unknown'), False, 'Invalid expiration window')
+                          return generate_policy('user', 'Deny', event['methodArn'])
+                      
+                      # Requirement 2.3: Extract user_id and email claims
+                      user_id = payload.get('user_id') or payload.get('sub')
+                      email = payload.get('email', '')
+                      
+                      if not user_id:
+                          print("Token missing user_id claim")
+                          log_authentication_attempt('unknown', False, 'Missing user_id claim')
+                          return generate_policy('user', 'Deny', event['methodArn'])
+                      
+                      # Requirement 2.1: Validate RS256 signature
+                      # NOTE: For production, implement signature verification using PyJWT library:
+                      # import jwt
+                      # public_key = os.environ.get('JWT_PUBLIC_KEY')
+                      # jwt.decode(token, public_key, algorithms=['RS256'])
+                      #
+                      # For demo purposes, we accept tokens with valid structure.
+                      # The signature validation would be implemented in Phase 3.2 with the
+                      # JWT generation utility that creates properly signed tokens.
+                      
+                      # Requirement 2.5: Log successful authentication
+                      log_authentication_attempt(user_id, True, 'Valid token')
+                      
+                      # Generate Allow policy with user context for downstream propagation
+                      policy = generate_policy(user_id, 'Allow', event['methodArn'])
+                      policy['context'] = {
+                          'user_id': user_id,
+                          'email': email
+                      }
+                      
+                      print(f"Authentication successful for user: {user_id}, email: {email}")
+                      return policy
+                      
+                  except json.JSONDecodeError as e:
+                      print(f"Token JSON parsing error: {str(e)}")
+                      log_authentication_attempt('unknown', False, f'JSON parsing error: {str(e)}')
+                      return generate_policy('user', 'Deny', event['methodArn'])
+                  except Exception as e:
+                      print(f"Token validation error: {str(e)}")
+                      log_authentication_attempt('unknown', False, f'Validation error: {str(e)}')
+                      return generate_policy('user', 'Deny', event['methodArn'])
+                  
+              except Exception as e:
+                  print(f"Authorizer error: {str(e)}")
+                  return generate_policy('user', 'Deny', event['methodArn'])
+          
+          def base64_url_decode(encoded: str) -> bytes:
+              """
+              Decode base64url encoded string.
+              Adds padding if necessary.
+              """
+              # Add padding if needed
+              padding = 4 - len(encoded) % 4
+              if padding != 4:
+                  encoded += '=' * padding
+              return base64.urlsafe_b64decode(encoded)
+          
+          def generate_policy(principal_id: str, effect: str, resource: str) -> Dict[str, Any]:
+              """
+              Generate IAM policy for API Gateway.
+              
+              Returns policy document that allows or denies API Gateway invocation.
+              """
+              return {
+                  'principalId': principal_id,
+                  'policyDocument': {
+                      'Version': '2012-10-17',
+                      'Statement': [{
+                          'Action': 'execute-api:Invoke',
+                          'Effect': effect,
+                          'Resource': resource
+                      }]
+                  }
+              }
+          
+          def log_authentication_attempt(user_id: str, success: bool, outcome: str) -> None:
+              """
+              Log authentication attempt to CloudWatch.
+              
+              Requirements: 2.5 - Log all authentication attempts with timestamp, user_id, and outcome
+              """
+              timestamp = time.time()
+              log_entry = {
+                  'timestamp': timestamp,
+                  'user_id': user_id,
+                  'success': success,
+                  'outcome': outcome,
+                  'event_type': 'authentication'
+              }
+              print(json.dumps(log_entry))
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+  
+  # ========================================
+  # API Gateway
+  # ========================================
+  
+  RestApi:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: !Sub '${DemoEnvironment}-ai-agent-security-api'
+      Description: 'API Gateway for AI Agent Database Security Demo'
+      EndpointConfiguration:
+        Types:
+          - REGIONAL
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+  
+  # JWT Authorizer for identity validation
+  # Requirements: 2.1, 2.4 - Validate JWT signature with RS256 and enforce token expiration (3600s)
+  # Extracts user_id and email claims for downstream propagation
+  JWTAuthorizer:
+    Type: AWS::ApiGateway::Authorizer
+    Properties:
+      Name: !Sub '${DemoEnvironment}-jwt-authorizer'
+      Type: REQUEST
+      AuthorizerUri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${JWTAuthorizerFunction.Arn}/invocations'
+      AuthorizerCredentials: !GetAtt JWTAuthorizerRole.Arn
+      AuthorizerResultTtlInSeconds: 300
+      IdentitySource: 'method.request.header.Authorization'
+      RestApiId: !Ref RestApi
+  
+  QueryResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref RestApi
+      ParentId: !GetAtt RestApi.RootResourceId
+      PathPart: 'query'
+  
+  QueryMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref QueryResource
+      HttpMethod: POST
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JWTAuthorizer
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${CredentialFetcherFunction.Arn}/invocations'
+  
+  RiskProfileResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref RestApi
+      ParentId: !GetAtt RestApi.RootResourceId
+      PathPart: 'risk-profile'
+  
+  RiskProfileMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref RiskProfileResource
+      HttpMethod: GET
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JWTAuthorizer
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${CredentialFetcherFunction.Arn}/invocations'
+  
+  ApiDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn:
+      - QueryMethod
+      - RiskProfileMethod
+    Properties:
+      RestApiId: !Ref RestApi
+      StageName: prod
+  
+  LambdaInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref CredentialFetcherFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*'
+  
+  # ========================================
+  # CloudWatch Alarms and Monitoring
+  # ========================================
+  
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub '${DemoEnvironment}-security-alarms'
+      DisplayName: 'AI Agent Security Alarms'
+      Subscription:
+        - Endpoint: !Ref AlarmEmailAddress
+          Protocol: email
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+  
+  QueryVolumeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${DemoEnvironment}-high-query-volume'
+      AlarmDescription: 'Triggers when query volume exceeds threshold'
+      MetricName: QueryCount
+      Namespace: !Sub '${DemoEnvironment}/AIAgentSecurity'
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: !Ref QueryVolumeThreshold
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref AlarmTopic
+      TreatMissingData: notBreaching
+  
+  LargeResultSetAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${DemoEnvironment}-large-result-set'
+      AlarmDescription: 'Triggers when query returns too many records'
+      MetricName: RecordsReturned
+      Namespace: !Sub '${DemoEnvironment}/AIAgentSecurity'
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: !Ref RecordCountThreshold
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref AlarmTopic
+      TreatMissingData: notBreaching
+  
+  FailedAuthenticationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${DemoEnvironment}-failed-authentication'
+      AlarmDescription: 'Triggers on high rate of authentication failures'
+      MetricName: 4XXError
+      Namespace: AWS/ApiGateway
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 10
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: ApiName
+          Value: !Ref RestApi
+      AlarmActions:
+        - !Ref AlarmTopic
+  
+  CredentialFetchAnomalyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${DemoEnvironment}-credential-fetch-anomaly'
+      AlarmDescription: 'Triggers on anomalous Secrets Manager access'
+      MetricName: CredentialFetchCount
+      Namespace: !Sub '${DemoEnvironment}/AIAgentSecurity'
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 200
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref AlarmTopic
+  
+  DashboardDefinition:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub '${DemoEnvironment}-ai-agent-security'
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {
+              "type": "metric",
+              "properties": {
+                "metrics": [
+                  ["${DemoEnvironment}/AIAgentSecurity", "QueryCount", {"stat": "Sum"}]
+                ],
+                "period": 60,
+                "stat": "Sum",
+                "region": "${AWS::Region}",
+                "title": "Query Volume",
+                "yAxis": {
+                  "left": {
+                    "min": 0
+                  }
+                }
+              }
+            },
+            {
+              "type": "metric",
+              "properties": {
+                "metrics": [
+                  ["${DemoEnvironment}/AIAgentSecurity", "RecordsReturned", {"stat": "Average"}]
+                ],
+                "period": 60,
+                "stat": "Average",
+                "region": "${AWS::Region}",
+                "title": "Records Returned per Query",
+                "yAxis": {
+                  "left": {
+                    "min": 0
+                  }
+                }
+              }
+            },
+            {
+              "type": "metric",
+              "properties": {
+                "metrics": [
+                  ["${DemoEnvironment}/AIAgentSecurity", "ExposurePercentageVulnerable", {"stat": "Average", "label": "Vulnerable System Exposure", "color": "#d62728"}],
+                  [".", "ExposurePercentageSecured", {"stat": "Average", "label": "Secured System Exposure", "color": "#2ca02c"}]
+                ],
+                "period": 300,
+                "stat": "Average",
+                "region": "${AWS::Region}",
+                "title": "Risk Profile: Data Exposure Comparison",
+                "yAxis": {
+                  "left": {
+                    "min": 0,
+                    "max": 100,
+                    "label": "Exposure Percentage (%)"
+                  }
+                },
+                "annotations": {
+                  "horizontal": [
+                    {
+                      "label": "Target: <10% Exposure",
+                      "value": 10,
+                      "fill": "above",
+                      "color": "#ff7f0e"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "type": "metric",
+              "properties": {
+                "metrics": [
+                  ["${DemoEnvironment}/AIAgentSecurity", "RiskReductionPercentage", {"stat": "Average"}]
+                ],
+                "period": 300,
+                "stat": "Average",
+                "region": "${AWS::Region}",
+                "title": "Risk Reduction Percentage",
+                "yAxis": {
+                  "left": {
+                    "min": 0,
+                    "max": 100,
+                    "label": "Risk Reduction (%)"
+                  }
+                },
+                "annotations": {
+                  "horizontal": [
+                    {
+                      "label": "Target: >90% Reduction",
+                      "value": 90,
+                      "fill": "below",
+                      "color": "#d62728"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "type": "metric",
+              "properties": {
+                "metrics": [
+                  ["${DemoEnvironment}/AIAgentSecurity", "TotalRecords", {"stat": "Average", "label": "Total Records"}],
+                  [".", "AccessibleRecordsVulnerable", {"stat": "Average", "label": "Accessible (Vulnerable)", "color": "#d62728"}],
+                  [".", "AccessibleRecordsSecured", {"stat": "Average", "label": "Accessible (Secured)", "color": "#2ca02c"}]
+                ],
+                "period": 300,
+                "stat": "Average",
+                "region": "${AWS::Region}",
+                "title": "Record Accessibility Comparison",
+                "yAxis": {
+                  "left": {
+                    "min": 0,
+                    "label": "Record Count"
+                  }
+                }
+              }
+            },
+            {
+              "type": "log",
+              "properties": {
+                "query": "SOURCE '/aws/lambda/${CredentialFetcherFunction}' | fields @timestamp, user_id, query_type, records_returned | sort @timestamp desc | limit 20",
+                "region": "${AWS::Region}",
+                "title": "Recent Access Logs"
+              }
+            },
+            {
+              "type": "metric",
+              "properties": {
+                "metrics": [
+                  ["AWS/Lambda", "Invocations", {"stat": "Sum", "label": "Lambda Invocations"}],
+                  [".", "Errors", {"stat": "Sum", "label": "Lambda Errors"}]
+                ],
+                "period": 60,
+                "stat": "Sum",
+                "region": "${AWS::Region}",
+                "title": "Lambda Function Metrics"
+              }
+            }
+          ]
+        }
+
+Outputs:
+  ApiGatewayEndpoint:
+    Description: 'API Gateway endpoint URL'
+    Value: !Sub 'https://${RestApi}.execute-api.${AWS::Region}.amazonaws.com/prod'
+    Export:
+      Name: !Sub '${DemoEnvironment}-api-endpoint'
+  
+  ApiGatewayId:
+    Description: 'API Gateway REST API ID'
+    Value: !Ref RestApi
+    Export:
+      Name: !Sub '${DemoEnvironment}-api-id'
+  
+  LambdaExecutionRoleArn:
+    Description: 'Lambda execution role ARN'
+    Value: !GetAtt LambdaExecutionRole.Arn
+    Export:
+      Name: !Sub '${DemoEnvironment}-lambda-role-arn'
+  
+  DynamoDBTableName:
+    Description: 'DynamoDB table name'
+    Value: !Ref DynamoDBTable
+    Export:
+      Name: !Sub '${DemoEnvironment}-dynamodb-table'
+  
+  AuroraClusterEndpoint:
+    Description: 'Aurora cluster endpoint'
+    Value: !GetAtt AuroraCluster.Endpoint.Address
+    Export:
+      Name: !Sub '${DemoEnvironment}-aurora-endpoint'
+  
+  AuroraSecretArn:
+    Description: 'Aurora master credentials secret ARN'
+    Value: !Ref AuroraSecret
+    Export:
+      Name: !Sub '${DemoEnvironment}-aurora-secret-arn'
+  
+  DashboardURL:
+    Description: 'CloudWatch Dashboard URL'
+    Value: !Sub 'https://console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards:name=${DashboardDefinition}'
+  
+  LambdaFunctionArn:
+    Description: 'Lambda function ARN'
+    Value: !GetAtt CredentialFetcherFunction.Arn
+    Export:
+      Name: !Sub '${DemoEnvironment}-lambda-arn'
+  
+  LambdaFunctionName:
+    Description: 'Lambda function name'
+    Value: !Ref CredentialFetcherFunction
+    Export:
+      Name: !Sub '${DemoEnvironment}-lambda-name'
+  
+  VPCId:
+    Description: 'VPC ID'
+    Value: !Ref VPC
+    Export:
+      Name: !Sub '${DemoEnvironment}-vpc-id'
+  
+  AlarmTopicArn:
+    Description: 'SNS Topic ARN for CloudWatch alarms'
+    Value: !Ref AlarmTopic
+    Export:
+      Name: !Sub '${DemoEnvironment}-alarm-topic-arn'

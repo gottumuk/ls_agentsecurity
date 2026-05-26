@@ -1,0 +1,187 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Web UI Stack - S3 Static Hosting with CloudFront Distribution'
+
+Parameters:
+  DemoEnvironment:
+    Type: String
+    Description: 'Environment name for resource tagging'
+  
+  CognitoUserPoolId:
+    Type: String
+    Description: 'Cognito User Pool ID for Web UI configuration'
+  
+  CognitoClientId:
+    Type: String
+    Description: 'Cognito Client ID for Web UI configuration'
+  
+  CognitoDomain:
+    Type: String
+    Description: 'Cognito Domain for authentication (without auth.region.amazoncognito.com suffix)'
+  
+  WebSocketApiEndpoint:
+    Type: String
+    Description: 'WebSocket API endpoint URL'
+
+Resources:
+  # S3 Bucket for Static Website Hosting
+  WebUIBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub '${DemoEnvironment}-ai-agent-web-ui-${AWS::AccountId}'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+        - Key: Purpose
+          Value: 'AI Agent Security Demo Web UI'
+
+  # CloudFront Origin Access Control
+  CloudFrontOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${DemoEnvironment}-web-ui-oac'
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  # CloudFront Distribution
+  CloudFrontDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub 'CloudFront distribution for ${DemoEnvironment} AI Agent Web UI'
+        DefaultRootObject: index.html
+        HttpVersion: http2and3
+        PriceClass: PriceClass_100
+        
+        Origins:
+          - Id: S3Origin
+            DomainName: !GetAtt WebUIBucket.RegionalDomainName
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+            OriginAccessControlId: !Ref CloudFrontOAC
+        
+        DefaultCacheBehavior:
+          TargetOriginId: S3Origin
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods:
+            - GET
+            - HEAD
+            - OPTIONS
+          CachedMethods:
+            - GET
+            - HEAD
+          Compress: true
+          ForwardedValues:
+            QueryString: false
+            Cookies:
+              Forward: none
+          MinTTL: 0
+          DefaultTTL: 86400
+          MaxTTL: 31536000
+        
+        CustomErrorResponses:
+          - ErrorCode: 403
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+            ErrorCachingMinTTL: 300
+          - ErrorCode: 404
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+            ErrorCachingMinTTL: 300
+        
+        ViewerCertificate:
+          CloudFrontDefaultCertificate: true
+      
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+        - Key: Purpose
+          Value: 'AI Agent Security Demo Web UI'
+
+  # S3 Bucket Policy for CloudFront Access
+  WebUIBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    DependsOn: CloudFrontDistribution
+    Properties:
+      Bucket: !Ref WebUIBucket
+      PolicyDocument:
+        Statement:
+          - Sid: AllowCloudFrontServicePrincipal
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: 's3:GetObject'
+            Resource: !Sub '${WebUIBucket.Arn}/*'
+            Condition:
+              StringEquals:
+                'AWS:SourceArn': !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${CloudFrontDistribution}'
+
+  # Environment Configuration File (stored in S3)
+  # This will be created by deployment script with actual values
+  EnvironmentConfigParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub '/${DemoEnvironment}/web-ui/config'
+      Description: 'Web UI environment configuration'
+      Type: String
+      Value: !Sub |
+        {
+          "VITE_AWS_REGION": "${AWS::Region}",
+          "VITE_USER_POOL_ID": "${CognitoUserPoolId}",
+          "VITE_CLIENT_ID": "${CognitoClientId}",
+          "VITE_COGNITO_DOMAIN": "${CognitoDomain}",
+          "VITE_WEBSOCKET_URL": "${WebSocketApiEndpoint}"
+        }
+      Tags:
+        Environment: !Ref DemoEnvironment
+        Purpose: 'Web UI Configuration'
+
+Outputs:
+  WebUIBucketName:
+    Description: S3 Bucket Name for Web UI
+    Value: !Ref WebUIBucket
+    Export:
+      Name: !Sub '${AWS::StackName}-WebUIBucketName'
+
+  WebUIBucketArn:
+    Description: S3 Bucket ARN for Web UI
+    Value: !GetAtt WebUIBucket.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-WebUIBucketArn'
+
+  CloudFrontDistributionId:
+    Description: CloudFront Distribution ID
+    Value: !Ref CloudFrontDistribution
+    Export:
+      Name: !Sub '${AWS::StackName}-CloudFrontDistributionId'
+
+  CloudFrontDistributionDomainName:
+    Description: CloudFront Distribution Domain Name
+    Value: !GetAtt CloudFrontDistribution.DomainName
+    Export:
+      Name: !Sub '${AWS::StackName}-CloudFrontDistributionDomainName'
+
+  WebUIURL:
+    Description: Web UI URL (CloudFront)
+    Value: !Sub 'https://${CloudFrontDistribution.DomainName}'
+    Export:
+      Name: !Sub '${AWS::StackName}-WebUIURL'
+
+  EnvironmentConfigParameterName:
+    Description: SSM Parameter name for environment configuration
+    Value: !Ref EnvironmentConfigParameter
+    Export:
+      Name: !Sub '${AWS::StackName}-EnvironmentConfigParameterName'

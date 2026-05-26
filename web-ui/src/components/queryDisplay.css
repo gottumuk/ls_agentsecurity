@@ -1,0 +1,293 @@
+/* Query Display Styles - Optimized for Livestream Visibility */
+
+.query-display {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 20px;
+  background: var(--code-bg);
+  border: 2px solid var(--border);
+  border-radius: 12px;
+  margin-top: 12px;
+}
+
+.query-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.query-section-title {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text-h);
+  margin: 0;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+/* Natural Language Query Display */
+.natural-language-query {
+  padding: 16px;
+  font-size: 20px;
+  line-height: 1.6;
+  color: var(--text-h);
+  background: var(--bg);
+  border: 2px solid var(--accent-border);
+  border-radius: 8px;
+  font-style: italic;
+}
+
+/* Generated Query Display */
+.generated-query-container {
+  background: var(--bg);
+  border: 2px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.generated-query {
+  margin: 0;
+  padding: 20px;
+  overflow-x: auto;
+  font-size: 18px;
+  line-height: 1.6;
+  background: transparent;
+}
+
+.generated-query code {
+  font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
+  font-size: 18px;
+  color: var(--text-h);
+}
+
+/* Prism.js Theme Overrides for Livestream Visibility */
+/* High-contrast, distinct colors optimized for 1080p and 4K displays */
+
+.generated-query .token.comment,
+.generated-query .token.prolog,
+.generated-query .token.doctype,
+.generated-query .token.cdata {
+  color: #059669;  /* Emerald green - high contrast */
+  font-style: italic;
+  font-weight: 500;
+}
+
+.generated-query .token.punctuation {
+  color: #6b7280;  /* Gray - distinct from keywords */
+  font-weight: 600;
+}
+
+.generated-query .token.property,
+.generated-query .token.tag,
+.generated-query .token.boolean,
+.generated-query .token.number,
+.generated-query .token.constant,
+.generated-query .token.symbol,
+.generated-query .token.deleted {
+  color: #0891b2;  /* Cyan - high contrast for numbers/constants */
+  font-weight: 600;
+}
+
+.generated-query .token.selector,
+.generated-query .token.attr-name,
+.generated-query .token.string,
+.generated-query .token.char,
+.generated-query .token.builtin,
+.generated-query .token.inserted {
+  color: #dc2626;  /* Red - high contrast for strings */
+  font-weight: 500;
+}
+
+.generated-query .token.operator,
+.generated-query .token.entity,
+.generated-query .token.url,
+.generated-query .language-css .token.string,
+.generated-query .style .token.string {
+  color: #4b5563;  /* Dark gray - distinct operators */
+  font-weight: 700;
+}
+
+.generated-query .token.atrule,
+.generated-query .token.attr-value,
+.generated-query .token.keyword {
+  color: #2563eb;  /* Blue - high contrast for keywords */
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.generated-query .token.function,
+.generated-query .token.class-name {
+  color: #7c3aed;  /* Purple - high contrast for functions */
+  font-weight: 600;
+}
+
+.generated-query .token.regex,
+.generated-query .token.important,
+.generated-query .token.variable {
+  color: #ea580c;  /* Orange - high contrast for variables */
+  font-weight: 600;
+}
+
+/* SQL-specific highlighting - extra bold for livestream */
+.generated-query .language-sql .token.keyword {
+  color: #2563eb;  /* Blue - SQL keywords */
+  font-weight: 800;
+  text-transform: uppercase;
+  font-size: 19px;  /* Slightly larger for emphasis */
+}
+
+.generated-query .language-sql .token.string {
+  color: #dc2626;  /* Red - SQL strings */
+  font-weight: 600;
+}
+
+.generated-query .language-sql .token.number {
+  color: #0891b2;  /* Cyan - SQL numbers */
+  font-weight: 700;
+}
+
+.generated-query .language-sql .token.operator {
+  color: #4b5563;  /* Dark gray - SQL operators */
+  font-weight: 800;
+}
+
+.generated-query .language-sql .token.function {
+  color: #7c3aed;  /* Purple - SQL functions */
+  font-weight: 700;
+}
+
+/* JSON-specific highlighting - distinct colors */
+.generated-query .language-json .token.property {
+  color: #2563eb;  /* Blue - JSON keys */
+  font-weight: 700;
+}
+
+.generated-query .language-json .token.string {
+  color: #dc2626;  /* Red - JSON strings */
+  font-weight: 500;
+}
+
+.generated-query .language-json .token.number {
+  color: #0891b2;  /* Cyan - JSON numbers */
+  font-weight: 700;
+}
+
+.generated-query .language-json .token.boolean {
+  color: #7c3aed;  /* Purple - JSON booleans */
+  font-weight: 700;
+}
+
+.generated-query .language-json .token.null {
+  color: #ea580c;  /* Orange - JSON null */
+  font-weight: 700;
+}
+
+/* Dark mode syntax highlighting */
+@media (prefers-color-scheme: dark) {
+  .generated-query .token.comment,
+  .generated-query .token.prolog,
+  .generated-query .token.doctype,
+  .generated-query .token.cdata {
+    color: #34d399;  /* Lighter emerald for dark mode */
+  }
+
+  .generated-query .token.punctuation {
+    color: #9ca3af;
+  }
+
+  .generated-query .token.property,
+  .generated-query .token.tag,
+  .generated-query .token.boolean,
+  .generated-query .token.number,
+  .generated-query .token.constant,
+  .generated-query .token.symbol {
+    color: #22d3ee;  /* Bright cyan */
+  }
+
+  .generated-query .token.selector,
+  .generated-query .token.attr-name,
+  .generated-query .token.string,
+  .generated-query .token.char,
+  .generated-query .token.builtin {
+    color: #f87171;  /* Bright red */
+  }
+
+  .generated-query .token.operator,
+  .generated-query .token.entity,
+  .generated-query .token.url {
+    color: #d1d5db;
+  }
+
+  .generated-query .token.atrule,
+  .generated-query .token.attr-value,
+  .generated-query .token.keyword {
+    color: #60a5fa;  /* Bright blue */
+  }
+
+  .generated-query .token.function,
+  .generated-query .token.class-name {
+    color: #c084fc;  /* Bright purple */
+  }
+
+  .generated-query .token.regex,
+  .generated-query .token.important,
+  .generated-query .token.variable {
+    color: #fb923c;  /* Bright orange */
+  }
+}
+
+/* Scrollbar for long queries */
+.generated-query::-webkit-scrollbar {
+  height: 12px;
+}
+
+.generated-query::-webkit-scrollbar-track {
+  background: var(--code-bg);
+}
+
+.generated-query::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 6px;
+}
+
+.generated-query::-webkit-scrollbar-thumb:hover {
+  background: var(--text);
+}
+
+/* Responsive Design */
+@media (max-width: 768px) {
+  .query-display {
+    padding: 16px;
+    gap: 16px;
+  }
+
+  .query-section-title {
+    font-size: 16px;
+  }
+
+  .natural-language-query {
+    font-size: 18px;
+    padding: 14px;
+  }
+
+  .generated-query code {
+    font-size: 16px;
+  }
+}
+
+/* Animation for query display */
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.query-display {
+  animation: fadeIn 0.3s ease-out;
+}

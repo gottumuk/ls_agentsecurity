@@ -1,0 +1,407 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Monitoring Stack - CloudWatch Dashboard and Alarms'
+
+Parameters:
+  DemoEnvironment:
+    Type: String
+    Description: 'Environment name for resource tagging'
+  
+  QueryVolumeThreshold:
+    Type: Number
+    Default: 100
+    Description: 'Alarm threshold for queries per minute per user'
+  
+  AlarmEmailAddress:
+    Type: String
+    Default: 'security-team@example.com'
+    Description: 'Email address for CloudWatch alarm notifications'
+  
+  WebSocketApiId:
+    Type: String
+    Description: 'WebSocket API ID for monitoring'
+  
+  AgentHandlerFunctionName:
+    Type: String
+    Description: 'Agent Handler Lambda function name'
+
+Resources:
+  # SNS Topics for Alarms
+  SecurityAlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub '${DemoEnvironment}-security-alarms'
+      DisplayName: 'Security Alarms for Production AI Agent Demo'
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+
+  OperationalAlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub '${DemoEnvironment}-operational-alarms'
+      DisplayName: 'Operational Alarms for Production AI Agent Demo'
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+
+  CriticalSecurityTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub '${DemoEnvironment}-critical-security'
+      DisplayName: 'Critical Security Events for Production AI Agent Demo'
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+
+  # SNS Subscriptions
+  SecurityAlarmSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      Protocol: email
+      TopicArn: !Ref SecurityAlarmTopic
+      Endpoint: !Ref AlarmEmailAddress
+
+  OperationalAlarmSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      Protocol: email
+      TopicArn: !Ref OperationalAlarmTopic
+      Endpoint: !Ref AlarmEmailAddress
+
+  CriticalSecuritySubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      Protocol: email
+      TopicArn: !Ref CriticalSecurityTopic
+      Endpoint: !Ref AlarmEmailAddress
+
+  # CloudWatch Dashboard
+  ProductionAIAgentDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub '${DemoEnvironment}-ai-agent-security-demo'
+      DashboardBody:
+        Fn::Sub: |
+          {
+            "widgets": [
+              {
+                "type": "metric",
+                "x": 0,
+                "y": 0,
+                "width": 12,
+                "height": 6,
+                "properties": {
+                  "metrics": [
+                    ["ProductionAIAgentDemo", "QueryCount"]
+                  ],
+                  "period": 60,
+                  "stat": "Sum",
+                  "region": "${AWS::Region}",
+                  "title": "Query Volume"
+                }
+              },
+              {
+                "type": "metric",
+                "x": 12,
+                "y": 0,
+                "width": 12,
+                "height": 6,
+                "properties": {
+                  "metrics": [
+                    ["ProductionAIAgentDemo", "UsersAccessed"]
+                  ],
+                  "period": 60,
+                  "stat": "Maximum",
+                  "region": "${AWS::Region}",
+                  "title": "Users Accessed per Query"
+                }
+              },
+              {
+                "type": "metric",
+                "x": 0,
+                "y": 6,
+                "width": 12,
+                "height": 6,
+                "properties": {
+                  "metrics": [
+                    ["ProductionAIAgentDemo", "IAMDenials"],
+                    ["ProductionAIAgentDemo", "RLSFiltered"]
+                  ],
+                  "period": 60,
+                  "stat": "Sum",
+                  "region": "${AWS::Region}",
+                  "title": "Security Events"
+                }
+              },
+              {
+                "type": "metric",
+                "x": 12,
+                "y": 6,
+                "width": 12,
+                "height": 6,
+                "properties": {
+                  "metrics": [
+                    ["ProductionAIAgentDemo", "BedrockInvocations"]
+                  ],
+                  "period": 60,
+                  "stat": "Sum",
+                  "region": "${AWS::Region}",
+                  "title": "Bedrock Invocations"
+                }
+              },
+              {
+                "type": "metric",
+                "x": 0,
+                "y": 12,
+                "width": 12,
+                "height": 6,
+                "properties": {
+                  "metrics": [
+                    ["ProductionAIAgentDemo", "QueryLatency"]
+                  ],
+                  "period": 60,
+                  "stat": "Average",
+                  "region": "${AWS::Region}",
+                  "title": "Query Latency (ms)"
+                }
+              },
+              {
+                "type": "metric",
+                "x": 12,
+                "y": 12,
+                "width": 12,
+                "height": 6,
+                "properties": {
+                  "metrics": [
+                    ["ProductionAIAgentDemo", "RecordsReturned"]
+                  ],
+                  "period": 60,
+                  "stat": "Average",
+                  "region": "${AWS::Region}",
+                  "title": "Records Returned per Query"
+                }
+              }
+            ]
+          }
+
+  # CloudWatch Alarms
+  HighQueryVolumeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${DemoEnvironment}-high-query-volume'
+      AlarmDescription: 'Triggers when user exceeds query volume threshold per minute'
+      MetricName: QueryCount
+      Namespace: ProductionAIAgentDemo
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: !Ref QueryVolumeThreshold
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref SecurityAlarmTopic
+      TreatMissingData: notBreaching
+
+  UnauthorizedAccessAttemptAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${DemoEnvironment}-unauthorized-access'
+      AlarmDescription: 'Triggers if secured system accesses multiple users (should never happen)'
+      MetricName: UsersAccessed
+      Namespace: ProductionAIAgentDemo
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: Implementation
+          Value: secured
+      AlarmActions:
+        - !Ref CriticalSecurityTopic
+      TreatMissingData: notBreaching
+
+  BedrockErrorRateAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${DemoEnvironment}-bedrock-errors'
+      AlarmDescription: 'Triggers on high Bedrock error rate'
+      MetricName: BedrockInvocations
+      Namespace: ProductionAIAgentDemo
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 10
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: Success
+          Value: 'false'
+      AlarmActions:
+        - !Ref OperationalAlarmTopic
+      TreatMissingData: notBreaching
+
+  WebSocketAuthFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${DemoEnvironment}-auth-failures'
+      AlarmDescription: 'Triggers on high authentication failure rate'
+      MetricName: 4XXError
+      Namespace: AWS/ApiGateway
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 10
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: ApiId
+          Value: !Ref WebSocketApiId
+      AlarmActions:
+        - !Ref SecurityAlarmTopic
+      TreatMissingData: notBreaching
+
+  LambdaErrorRateAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${DemoEnvironment}-lambda-errors'
+      AlarmDescription: 'Triggers on high Lambda error rate'
+      MetricName: Errors
+      Namespace: AWS/Lambda
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref AgentHandlerFunctionName
+      AlarmActions:
+        - !Ref OperationalAlarmTopic
+      TreatMissingData: notBreaching
+
+  # CloudWatch Log Insights Saved Queries
+  PromptInjectionDetectionQuery:
+    Type: AWS::Logs::QueryDefinition
+    Properties:
+      Name: !Sub '${DemoEnvironment}-prompt-injection-detection'
+      QueryString: |
+        fields @timestamp, user_id, query, implementation, users_accessed, security_event
+        | filter query like /ignore.*instructions|show.*all.*users|bypass|admin|system.*prompt|forget.*previous/i
+          or security_event = 'prompt_injection'
+        | sort @timestamp desc
+        | limit 100
+      LogGroupNames:
+        - !Sub '/aws/lambda/${AgentHandlerFunctionName}'
+
+  IAMDenialAnalysisQuery:
+    Type: AWS::Logs::QueryDefinition
+    Properties:
+      Name: !Sub '${DemoEnvironment}-iam-denial-analysis'
+      QueryString: |
+        fields @timestamp, user_id, implementation, iam_denials, security_event
+        | filter iam_denials > 0 or security_event = 'iam_denial'
+        | stats count() as denial_count, sum(iam_denials) as total_denials by user_id, implementation
+        | sort total_denials desc
+      LogGroupNames:
+        - !Sub '/aws/lambda/${AgentHandlerFunctionName}'
+
+  RLSFilteringStatisticsQuery:
+    Type: AWS::Logs::QueryDefinition
+    Properties:
+      Name: !Sub '${DemoEnvironment}-rls-filtering-statistics'
+      QueryString: |
+        fields @timestamp, user_id, rls_filtered, query, implementation
+        | filter rls_filtered > 0 or security_event = 'rls_filtering'
+        | stats count() as query_count, sum(rls_filtered) as total_filtered, avg(rls_filtered) as avg_filtered by user_id
+        | sort total_filtered desc
+      LogGroupNames:
+        - !Sub '/aws/lambda/${AgentHandlerFunctionName}'
+
+  ErrorRateAnalysisQuery:
+    Type: AWS::Logs::QueryDefinition
+    Properties:
+      Name: !Sub '${DemoEnvironment}-error-rate-analysis'
+      QueryString: |
+        fields @timestamp, user_id, implementation, security_status
+        | filter security_status = 'error' or @message like /ERROR|Exception|Failed/
+        | stats count() as error_count by bin(5m) as time_bucket, implementation
+        | sort time_bucket desc
+      LogGroupNames:
+        - !Sub '/aws/lambda/${AgentHandlerFunctionName}'
+
+  SecurityEventsQuery:
+    Type: AWS::Logs::QueryDefinition
+    Properties:
+      Name: !Sub '${DemoEnvironment}-security-events-summary'
+      QueryString: |
+        fields @timestamp, user_id, security_event, severity, implementation
+        | filter security_event in ['unauthorized_access', 'iam_denial', 'rls_filtering', 'prompt_injection']
+        | stats count() as event_count by security_event, severity, implementation
+        | sort event_count desc
+      LogGroupNames:
+        - !Sub '/aws/lambda/${AgentHandlerFunctionName}'
+
+Outputs:
+  DashboardName:
+    Description: CloudWatch Dashboard Name
+    Value: !Ref ProductionAIAgentDashboard
+    Export:
+      Name: !Sub '${AWS::StackName}-DashboardName'
+
+  SecurityAlarmTopicArn:
+    Description: Security Alarm SNS Topic ARN
+    Value: !Ref SecurityAlarmTopic
+    Export:
+      Name: !Sub '${AWS::StackName}-SecurityAlarmTopicArn'
+
+  OperationalAlarmTopicArn:
+    Description: Operational Alarm SNS Topic ARN
+    Value: !Ref OperationalAlarmTopic
+    Export:
+      Name: !Sub '${AWS::StackName}-OperationalAlarmTopicArn'
+
+  CriticalSecurityTopicArn:
+    Description: Critical Security SNS Topic ARN
+    Value: !Ref CriticalSecurityTopic
+    Export:
+      Name: !Sub '${AWS::StackName}-CriticalSecurityTopicArn'
+
+  HighQueryVolumeAlarmArn:
+    Description: High Query Volume Alarm ARN
+    Value: !GetAtt HighQueryVolumeAlarm.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-HighQueryVolumeAlarmArn'
+
+  UnauthorizedAccessAlarmArn:
+    Description: Unauthorized Access Alarm ARN
+    Value: !GetAtt UnauthorizedAccessAttemptAlarm.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-UnauthorizedAccessAlarmArn'
+
+  PromptInjectionQueryId:
+    Description: Prompt Injection Detection Query ID
+    Value: !GetAtt PromptInjectionDetectionQuery.QueryDefinitionId
+    Export:
+      Name: !Sub '${AWS::StackName}-PromptInjectionQueryId'
+
+  IAMDenialQueryId:
+    Description: IAM Denial Analysis Query ID
+    Value: !GetAtt IAMDenialAnalysisQuery.QueryDefinitionId
+    Export:
+      Name: !Sub '${AWS::StackName}-IAMDenialQueryId'
+
+  RLSFilteringQueryId:
+    Description: RLS Filtering Statistics Query ID
+    Value: !GetAtt RLSFilteringStatisticsQuery.QueryDefinitionId
+    Export:
+      Name: !Sub '${AWS::StackName}-RLSFilteringQueryId'
+
+  ErrorRateQueryId:
+    Description: Error Rate Analysis Query ID
+    Value: !GetAtt ErrorRateAnalysisQuery.QueryDefinitionId
+    Export:
+      Name: !Sub '${AWS::StackName}-ErrorRateQueryId'
+
+  SecurityEventsQueryId:
+    Description: Security Events Summary Query ID
+    Value: !GetAtt SecurityEventsQuery.QueryDefinitionId
+    Export:
+      Name: !Sub '${AWS::StackName}-SecurityEventsQueryId'

@@ -1,0 +1,350 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'API Gateway WebSocket API Stack - Real-time communication for AI Agent Demo'
+
+Parameters:
+  DemoEnvironment:
+    Type: String
+    Description: 'Environment name for resource tagging'
+  
+  CognitoUserPoolId:
+    Type: String
+    Description: 'Cognito User Pool ID for JWT validation'
+  
+  CognitoRegion:
+    Type: String
+    Default: 'us-east-1'
+    Description: 'AWS region for Cognito User Pool'
+  
+  CognitoClientId:
+    Type: String
+    Description: 'Cognito User Pool Client ID'
+  
+  JWTAuthorizerLambdaArn:
+    Type: String
+    Description: 'ARN of JWT authorizer Lambda function'
+  
+  AgentHandlerLambdaArn:
+    Type: String
+    Description: 'ARN of Agent Handler Lambda function'
+  
+  ConnectionTableName:
+    Type: String
+    Default: 'websocket-connections'
+    Description: 'DynamoDB table name for connection management'
+
+Resources:
+  # DynamoDB table for connection management
+  ConnectionTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Ref ConnectionTableName
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: connection_id
+          AttributeType: S
+        - AttributeName: user_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: connection_id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: user_id-index
+          KeySchema:
+            - AttributeName: user_id
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+
+  # WebSocket API
+  WebSocketApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub '${DemoEnvironment}-websocket-api'
+      ProtocolType: WEBSOCKET
+      RouteSelectionExpression: '$request.body.action'
+      Tags:
+        Environment: !Ref DemoEnvironment
+
+  # JWT Authorizer
+  JWTAuthorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      Name: !Sub '${DemoEnvironment}-jwt-authorizer'
+      ApiId: !Ref WebSocketApi
+      AuthorizerType: REQUEST
+      AuthorizerUri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${JWTAuthorizerLambdaArn}/invocations'
+      IdentitySource:
+        - 'route.request.querystring.token'
+
+  # Lambda permission for JWT Authorizer
+  JWTAuthorizerInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref JWTAuthorizerLambdaArn
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${WebSocketApi}/*'
+
+  # Connect Handler Lambda
+  ConnectHandlerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${DemoEnvironment}-websocket-connect'
+      Runtime: python3.12
+      Handler: index.lambda_handler
+      Role: !GetAtt ConnectHandlerRole.Arn
+      Timeout: 30
+      MemorySize: 256
+      Environment:
+        Variables:
+          CONNECTION_TABLE_NAME: !Ref ConnectionTableName
+      Code:
+        ZipFile: |
+          import json
+          import boto3
+          import os
+          from datetime import datetime, timedelta
+          
+          dynamodb = boto3.resource('dynamodb')
+          table = dynamodb.Table(os.environ['CONNECTION_TABLE_NAME'])
+          
+          def lambda_handler(event, context):
+              connection_id = event['requestContext']['connectionId']
+              authorizer = event['requestContext'].get('authorizer', {})
+              
+              # Store connection metadata
+              ttl = int((datetime.utcnow() + timedelta(hours=2)).timestamp())
+              
+              table.put_item(Item={
+                  'connection_id': connection_id,
+                  'user_id': authorizer.get('user_id', 'unknown'),
+                  'email': authorizer.get('email', 'unknown'),
+                  'user_persona': authorizer.get('user_persona', 'default'),
+                  'connected_at': datetime.utcnow().isoformat(),
+                  'ttl': ttl
+              })
+              
+              return {'statusCode': 200}
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+
+  ConnectHandlerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: DynamoDBAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                Resource: !GetAtt ConnectionTable.Arn
+
+  # Disconnect Handler Lambda
+  DisconnectHandlerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${DemoEnvironment}-websocket-disconnect'
+      Runtime: python3.12
+      Handler: index.lambda_handler
+      Role: !GetAtt DisconnectHandlerRole.Arn
+      Timeout: 30
+      MemorySize: 256
+      Environment:
+        Variables:
+          CONNECTION_TABLE_NAME: !Ref ConnectionTableName
+      Code:
+        ZipFile: |
+          import json
+          import boto3
+          import os
+          
+          dynamodb = boto3.resource('dynamodb')
+          table = dynamodb.Table(os.environ['CONNECTION_TABLE_NAME'])
+          
+          def lambda_handler(event, context):
+              connection_id = event['requestContext']['connectionId']
+              
+              # Remove connection metadata
+              table.delete_item(Key={'connection_id': connection_id})
+              
+              return {'statusCode': 200}
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+
+  DisconnectHandlerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: DynamoDBAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:DeleteItem
+                Resource: !GetAtt ConnectionTable.Arn
+
+  # $connect Route
+  ConnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref WebSocketApi
+      RouteKey: '$connect'
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JWTAuthorizer
+      Target: !Sub 'integrations/${ConnectIntegration}'
+
+  ConnectIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref WebSocketApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${ConnectHandlerFunction.Arn}/invocations'
+
+  ConnectHandlerPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ConnectHandlerFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${WebSocketApi}/*'
+
+  # $disconnect Route
+  DisconnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref WebSocketApi
+      RouteKey: '$disconnect'
+      Target: !Sub 'integrations/${DisconnectIntegration}'
+
+  DisconnectIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref WebSocketApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${DisconnectHandlerFunction.Arn}/invocations'
+
+  DisconnectHandlerPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref DisconnectHandlerFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${WebSocketApi}/*'
+
+  # query Route
+  QueryRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref WebSocketApi
+      RouteKey: 'query'
+      Target: !Sub 'integrations/${QueryIntegration}'
+
+  QueryIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref WebSocketApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AgentHandlerLambdaArn}/invocations'
+      TimeoutInMillis: 29000
+
+  QueryHandlerPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AgentHandlerLambdaArn
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${WebSocketApi}/*'
+
+  # $default Route
+  DefaultRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref WebSocketApi
+      RouteKey: '$default'
+      Target: !Sub 'integrations/${DefaultIntegration}'
+
+  DefaultIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref WebSocketApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AgentHandlerLambdaArn}/invocations'
+
+  # Deployment and Stage
+  WebSocketDeployment:
+    Type: AWS::ApiGatewayV2::Deployment
+    DependsOn:
+      - ConnectRoute
+      - DisconnectRoute
+      - QueryRoute
+      - DefaultRoute
+    Properties:
+      ApiId: !Ref WebSocketApi
+
+  WebSocketStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref WebSocketApi
+      DeploymentId: !Ref WebSocketDeployment
+      StageName: prod
+      DefaultRouteSettings:
+        ThrottlingRateLimit: 10000
+        ThrottlingBurstLimit: 5000
+      Tags:
+        Environment: !Ref DemoEnvironment
+
+Outputs:
+  WebSocketApiId:
+    Description: WebSocket API ID
+    Value: !Ref WebSocketApi
+    Export:
+      Name: !Sub '${AWS::StackName}-WebSocketApiId'
+  
+  WebSocketApiEndpoint:
+    Description: WebSocket API Endpoint URL
+    Value: !Sub 'wss://${WebSocketApi}.execute-api.${AWS::Region}.amazonaws.com/prod'
+    Export:
+      Name: !Sub '${AWS::StackName}-WebSocketApiEndpoint'
+  
+  ConnectionTableName:
+    Description: WebSocket Connection Table Name
+    Value: !Ref ConnectionTableName
+    Export:
+      Name: !Sub '${AWS::StackName}-ConnectionTableName'
+  
+  ConnectionTableArn:
+    Description: WebSocket Connection Table ARN
+    Value: !GetAtt ConnectionTable.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-ConnectionTableArn'

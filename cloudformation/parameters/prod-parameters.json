@@ -1,0 +1,30 @@
+[
+  {
+    "ParameterKey": "DemoEnvironment",
+    "ParameterValue": "prod"
+  },
+  {
+    "ParameterKey": "DynamoDBTableName",
+    "ParameterValue": "production-demo-user-records"
+  },
+  {
+    "ParameterKey": "AuroraClusterName",
+    "ParameterValue": "production-demo-cluster"
+  },
+  {
+    "ParameterKey": "AuroraDatabaseName",
+    "ParameterValue": "demo_db"
+  },
+  {
+    "ParameterKey": "QueryVolumeThreshold",
+    "ParameterValue": "100"
+  },
+  {
+    "ParameterKey": "AlarmEmailAddress",
+    "ParameterValue": "security-team@example.com"
+  },
+  {
+    "ParameterKey": "TemplatesBucketName",
+    "ParameterValue": "REPLACE_WITH_YOUR_BUCKET_NAME"
+  }
+]

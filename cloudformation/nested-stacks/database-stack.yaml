@@ -1,0 +1,287 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Database Stack - DynamoDB with IAM Session Tags and Aurora PostgreSQL with RLS'
+
+Parameters:
+  DemoEnvironment:
+    Type: String
+    Description: 'Environment name for resource tagging'
+  
+  DynamoDBTableName:
+    Type: String
+    Description: 'Name for DynamoDB table'
+  
+  AuroraClusterName:
+    Type: String
+    Description: 'Name for Aurora PostgreSQL cluster'
+  
+  AuroraDatabaseName:
+    Type: String
+    Description: 'Database name within Aurora cluster'
+  
+  VPCId:
+    Type: String
+    Description: 'VPC ID from Network Stack'
+  
+  PrivateSubnet1Id:
+    Type: String
+    Description: 'Private Subnet 1 ID from Network Stack'
+  
+  PrivateSubnet2Id:
+    Type: String
+    Description: 'Private Subnet 2 ID from Network Stack'
+  
+  AuroraSecurityGroupId:
+    Type: String
+    Description: 'Aurora Security Group ID from Network Stack'
+
+Resources:
+  # ========================================
+  # DynamoDB Table with IAM Session Tag Support
+  # ========================================
+  
+  DynamoDBTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Ref DynamoDBTableName
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: user_id
+          AttributeType: S
+        - AttributeName: record_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: user_id
+          KeyType: HASH
+        - AttributeName: record_id
+          KeyType: RANGE
+      StreamSpecification:
+        StreamViewType: NEW_AND_OLD_IMAGES
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+        - Key: Purpose
+          Value: 'AI Agent Security Demo - IAM Session Tags'
+
+  # IAM Role for Scoped DynamoDB Access with Session Tags
+  DynamoDBScopedRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${DemoEnvironment}-dynamodb-scoped-role'
+      Description: 'Role for user-scoped DynamoDB access using session tags'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action:
+              - sts:AssumeRole
+              - sts:TagSession
+            Condition:
+              StringEquals:
+                'sts:ExternalId': !Sub '${DemoEnvironment}-external-id'
+      MaxSessionDuration: 3600
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+
+  # IAM Policy for Session Tag-Based Access Control
+  DynamoDBScopedPolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: !Sub '${DemoEnvironment}-dynamodb-scoped-policy'
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          # Allow Query and GetItem only when session tag matches partition key
+          - Sid: ScopedDynamoDBAccess
+            Effect: Allow
+            Action:
+              - dynamodb:Query
+              - dynamodb:GetItem
+            Resource:
+              - !GetAtt DynamoDBTable.Arn
+              - !Sub '${DynamoDBTable.Arn}/index/*'
+            Condition:
+              ForAllValues:StringEquals:
+                'dynamodb:LeadingKeys':
+                  - '${aws:PrincipalTag/user_id}'
+          
+          # Explicitly deny Scan and write operations
+          - Sid: DenyUnauthorizedOperations
+            Effect: Deny
+            Action:
+              - dynamodb:Scan
+              - dynamodb:PutItem
+              - dynamodb:UpdateItem
+              - dynamodb:DeleteItem
+              - dynamodb:BatchWriteItem
+            Resource: !GetAtt DynamoDBTable.Arn
+      Roles:
+        - !Ref DynamoDBScopedRole
+
+  # ========================================
+  # Aurora PostgreSQL Cluster with RLS
+  # ========================================
+  
+  AuroraSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupName: !Sub '${DemoEnvironment}-aurora-subnet-group'
+      DBSubnetGroupDescription: 'Subnet group for Aurora PostgreSQL cluster'
+      SubnetIds:
+        - !Ref PrivateSubnet1Id
+        - !Ref PrivateSubnet2Id
+      Tags:
+        - Key: Name
+          Value: !Sub '${DemoEnvironment}-aurora-subnet-group'
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+
+  # Secrets Manager Secret for Aurora Master Credentials
+  AuroraSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub '${DemoEnvironment}-aurora-master-secret'
+      Description: 'Master credentials for Aurora PostgreSQL cluster'
+      GenerateSecretString:
+        SecretStringTemplate: '{"username": "demo_admin"}'
+        GenerateStringKey: 'password'
+        PasswordLength: 32
+        ExcludeCharacters: '"@/\'
+        RequireEachIncludedType: true
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+        - Key: Purpose
+          Value: 'Aurora Master Credentials'
+
+  # Secrets Manager Secret for Aurora Application User (RLS-enforced)
+  AuroraAppUserSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub '${DemoEnvironment}-aurora-app-user-secret'
+      Description: 'Application user credentials for Aurora PostgreSQL with RLS enforcement'
+      GenerateSecretString:
+        SecretStringTemplate: '{"username": "demo_app_user"}'
+        GenerateStringKey: 'password'
+        PasswordLength: 32
+        ExcludeCharacters: '"@/\'
+        RequireEachIncludedType: true
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+        - Key: Purpose
+          Value: 'Aurora Application User Credentials'
+
+  # Aurora PostgreSQL Cluster
+  AuroraCluster:
+    Type: AWS::RDS::DBCluster
+    Properties:
+      DBClusterIdentifier: !Ref AuroraClusterName
+      Engine: aurora-postgresql
+      EngineVersion: '16.11'
+      DatabaseName: !Ref AuroraDatabaseName
+      MasterUsername: !Sub '{{resolve:secretsmanager:${AuroraSecret}:SecretString:username}}'
+      MasterUserPassword: !Sub '{{resolve:secretsmanager:${AuroraSecret}:SecretString:password}}'
+      DBSubnetGroupName: !Ref AuroraSubnetGroup
+      VpcSecurityGroupIds:
+        - !Ref AuroraSecurityGroupId
+      StorageEncrypted: true
+      BackupRetentionPeriod: 7
+      PreferredBackupWindow: '03:00-04:00'
+      PreferredMaintenanceWindow: 'sun:04:00-sun:05:00'
+      EnableCloudwatchLogsExports:
+        - postgresql
+      EnableHttpEndpoint: true
+      DeletionProtection: false
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+        - Key: Purpose
+          Value: 'AI Agent Security Demo - RLS'
+
+  # Aurora Instance (db.r6g.large - supports RDS Data API)
+  AuroraInstance:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      DBInstanceIdentifier: !Sub '${AuroraClusterName}-instance-1'
+      DBClusterIdentifier: !Ref AuroraCluster
+      DBInstanceClass: db.r6g.large
+      Engine: aurora-postgresql
+      PubliclyAccessible: false
+      EnablePerformanceInsights: true
+      PerformanceInsightsRetentionPeriod: 7
+      Tags:
+        - Key: Environment
+          Value: !Ref DemoEnvironment
+        - Key: Name
+          Value: !Sub '${AuroraClusterName}-instance-1'
+
+  # Attach Secret to Aurora Cluster for Rotation
+  SecretTargetAttachment:
+    Type: AWS::SecretsManager::SecretTargetAttachment
+    Properties:
+      SecretId: !Ref AuroraSecret
+      TargetId: !Ref AuroraCluster
+      TargetType: AWS::RDS::DBCluster
+
+Outputs:
+  DynamoDBTableName:
+    Description: DynamoDB Table Name
+    Value: !Ref DynamoDBTable
+    Export:
+      Name: !Sub '${AWS::StackName}-DynamoDBTableName'
+
+  DynamoDBTableArn:
+    Description: DynamoDB Table ARN
+    Value: !GetAtt DynamoDBTable.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-DynamoDBTableArn'
+
+  DynamoDBScopedRoleArn:
+    Description: IAM Role ARN for Scoped DynamoDB Access
+    Value: !GetAtt DynamoDBScopedRole.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-DynamoDBScopedRoleArn'
+
+  AuroraClusterEndpoint:
+    Description: Aurora Cluster Writer Endpoint
+    Value: !GetAtt AuroraCluster.Endpoint.Address
+    Export:
+      Name: !Sub '${AWS::StackName}-AuroraClusterEndpoint'
+
+  AuroraClusterReadEndpoint:
+    Description: Aurora Cluster Reader Endpoint
+    Value: !GetAtt AuroraCluster.ReadEndpoint.Address
+    Export:
+      Name: !Sub '${AWS::StackName}-AuroraClusterReadEndpoint'
+
+  AuroraClusterPort:
+    Description: Aurora Cluster Port
+    Value: !GetAtt AuroraCluster.Endpoint.Port
+    Export:
+      Name: !Sub '${AWS::StackName}-AuroraClusterPort'
+
+  AuroraSecretArn:
+    Description: Aurora Master Secret ARN
+    Value: !Ref AuroraSecret
+    Export:
+      Name: !Sub '${AWS::StackName}-AuroraSecretArn'
+
+  AuroraAppUserSecretArn:
+    Description: Aurora Application User Secret ARN
+    Value: !Ref AuroraAppUserSecret
+    Export:
+      Name: !Sub '${AWS::StackName}-AuroraAppUserSecretArn'
+
+  AuroraClusterArn:
+    Description: Aurora Cluster ARN
+    Value: !Sub 'arn:aws:rds:${AWS::Region}:${AWS::AccountId}:cluster:${AuroraClusterName}'
+    Export:
+      Name: !Sub '${AWS::StackName}-AuroraClusterArn'
