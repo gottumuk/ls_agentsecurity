@@ -431,9 +431,9 @@ This system was designed for a 60-minute Twitch livestream demonstration. See [d
 
 Contributions are welcome! Please open an issue or submit a pull request.
 
-## License
+## Disclaimer
 
-This project is provided as-is for educational and demonstration purposes.
+This project is provided as-is for educational and demonstration purposes only. It is **not officially supported by Amazon Web Services (AWS)** and does not represent official AWS guidance, best practices documentation, or endorsed solutions. Use at your own risk. No warranties or guarantees of any kind are provided.
 
 ## Acknowledgments
 
